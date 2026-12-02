@@ -136,6 +136,7 @@ def test_application_audio_requires_an_app_and_starts_with_the_selected_process(
     edge = Application(100, r"C:\Edge\msedge.exe", "Microsoft Edge")
     player = Application(200, r"C:\Player\player.exe", "Player")
     monkeypatch.setattr("koeha.live.page.application_audio_supported", lambda: True)
+    monkeypatch.setattr("koeha.live.page.edge_media_title", lambda: "")
     choices = [edge]
     monkeypatch.setattr("koeha.live.page.applications", lambda: choices)
     started = []
@@ -154,6 +155,37 @@ def test_application_audio_requires_an_app_and_starts_with_the_selected_process(
     assert (stored.source, stored.application_path) == ("application", player.executable)
     studio.source.setCurrentIndex(studio.source.findData("system"))
     assert studio.application_fields.isHidden() and studio.device.isVisible()
+
+
+def test_edge_media_title_updates_without_changing_capture_source(studio, monkeypatch):
+    edge = Application(100, r"C:\Edge\msedge.exe", "Unrelated foreground tab")
+    media = "MEDA — YouTube"
+    monkeypatch.setattr("koeha.live.page.application_audio_supported", lambda: True)
+    monkeypatch.setattr("koeha.live.page.applications", lambda: [edge])
+    monkeypatch.setattr("koeha.live.page.edge_media_title", lambda: media)
+    studio.controller.settings = replace(studio.controller.settings, application_path=edge.executable)
+    picker = studio.application_picker
+
+    studio.source.setCurrentIndex(studio.source.findData("application"))
+    assert picker.currentText() == "Microsoft Edge · Unrelated foreground tab"
+    for _ in range(50):
+        if not studio.edge_media_pending:
+            break
+        QTest.qWait(10)
+    assert picker.currentText() == "Microsoft Edge · MEDA — YouTube"
+    assert picker.currentData() == edge
+    assert "all Edge tabs" in picker.toolTip()
+    assert picker.itemData(0, Qt.ItemDataRole.ToolTipRole) == picker.currentText()
+
+    media = ""
+    picker.showPopup()
+    picker.hidePopup()
+    for _ in range(50):
+        if not studio.edge_media_pending:
+            break
+        QTest.qWait(10)
+    assert picker.currentText() == "Microsoft Edge · Unrelated foreground tab"
+    assert picker.currentData() == edge
 
 
 def test_overlay_keeps_dragged_position_when_shown_again(studio, app):

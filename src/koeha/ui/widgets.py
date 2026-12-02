@@ -1,10 +1,16 @@
 """Shared compact desktop controls."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QComboBox, QStyle, QStyleOptionComboBox, QStylePainter
 
 
 class ElidedComboBox(QComboBox):
     """Keep long selections inside the text area, clear of the drop-down arrow."""
+
+    opening = Signal()
+
+    def showPopup(self):
+        self.opening.emit()
+        super().showPopup()
 
     def paintEvent(self, event):
         option = QStyleOptionComboBox()

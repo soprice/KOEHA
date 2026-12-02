@@ -1,11 +1,11 @@
 """The Live page: setup controls, session state, level meter and transcript view."""
 import html
 import os
+import threading
 import time
 from dataclasses import replace
-from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from koeha.audio.applications import application_audio_supported, applications
 from koeha.audio.capture import devices
+from koeha.audio.media_sessions import edge_media_title
 from koeha.audio.segmentation import StableText
 from koeha.core.i18n import tr
 from koeha.core.settings import MUSIC_VOCAL_VAD, SPEECH_VAD
@@ -117,6 +118,8 @@ class LivePage:
     Relies on the shell for self.controller, self.page, self.navigate, self.show_error and
     self.update_activity; see koeha.ui.main_window."""
 
+    edge_media_loaded = Signal(int, str)
+
     def build_live(self):
         page, layout = self.page("Live Transcription", "Original speech and translation, without leaving the workspace.")
         settings = self.controller.settings
@@ -198,7 +201,13 @@ class LivePage:
         self.device = choices([])
         self.application_picker = choices([])
         self.application_picker.setPlaceholderText(tr("Choose an application"))
+        self.application_picker.opening.connect(self.refresh_applications)
+        self.application_picker.currentTextChanged.connect(self.update_application_tooltip)
         self.application_status = label("", "muted")
+        self.edge_media_pid = None
+        self.edge_media_pending = False
+        self.edge_media_title = ""
+        self.edge_media_loaded.connect(self.update_edge_media)
         self.model = choices([(m.name, m.id) for m in MODELS], settings.model)
         self.vad_profile = choices([("Speech (dialogue)", SPEECH_VAD), ("Music/Vocal (singing)", MUSIC_VOCAL_VAD)],
                                    settings.vad_profile)
@@ -385,12 +394,20 @@ class LivePage:
                 available = applications()
         except OSError as error:
             message = str(error)
+        edge_pids = [app.pid for app in available if app.is_edge]
+        edge_pid = edge_pids[0] if len(edge_pids) == 1 else None
+        if edge_pid != self.edge_media_pid:
+            self.edge_media_pid = edge_pid
+            self.edge_media_title = ""
         with QSignalBlocker(self.application_picker):
             self.application_picker.clear()
             matching = []
             selected = -1
             for index, app in enumerate(available):
-                self.application_picker.addItem(f"{Path(app.executable).stem} · {app.title}", app)
+                title = self.edge_media_title if app.pid == edge_pid and self.edge_media_title else app.title
+                text = f"{app.name} · {title}"
+                self.application_picker.addItem(text, app)
+                self.application_picker.setItemData(index, text, Qt.ItemDataRole.ToolTipRole)
                 if os.path.normcase(app.executable) == os.path.normcase(saved_path):
                     matching.append(index)
                     if chosen and chosen.pid == app.pid:
@@ -398,7 +415,7 @@ class LivePage:
             if selected < 0 and len(matching) == 1 and not chosen:
                 selected = matching[0]
             self.application_picker.setCurrentIndex(selected)
-        self.application_picker.setToolTip(self.application_picker.currentText())
+        self.update_application_tooltip()
         self.application_picker.setEnabled(bool(available))
         self.refresh_apps_button.setEnabled(supported)
         if not supported:
@@ -408,6 +425,43 @@ class LivePage:
         self.application_status.setText(message)
         self.application_status.setVisible(bool(message))
         self.update_summary()
+        self.request_edge_media()
+
+    def request_edge_media(self):
+        pid = self.edge_media_pid
+        if pid is None or self.edge_media_pending:
+            return
+        self.edge_media_pending = True
+
+        def work():
+            title = edge_media_title()
+            try:
+                self.edge_media_loaded.emit(pid, title)
+            except RuntimeError:
+                pass  # The Live window was destroyed while Windows was returning the title.
+
+        threading.Thread(target=work, name="koeha-edge-media", daemon=True).start()
+
+    def update_edge_media(self, pid, title):
+        self.edge_media_pending = False
+        if pid != self.edge_media_pid:
+            self.request_edge_media()
+            return
+        self.edge_media_title = title
+        for index in range(self.application_picker.count()):
+            app = self.application_picker.itemData(index)
+            if app.pid == pid:
+                text = f"{app.name} · {title or app.title}"
+                self.application_picker.setItemText(index, text)
+                self.application_picker.setItemData(index, text, Qt.ItemDataRole.ToolTipRole)
+                break
+
+    def update_application_tooltip(self):
+        text = self.application_picker.currentText()
+        app = self.application_picker.currentData()
+        if app and app.is_edge:
+            text += "\n" + tr("Captures audio from all Edge tabs in this browser process.")
+        self.application_picker.setToolTip(text)
 
     def toggle_live(self):
         if self.active:
@@ -450,7 +504,7 @@ class LivePage:
                     else self.controller.settings.translation_url)
         self.translation_http_warning.setVisible(target != "off" and uses_remote_http(endpoint))
         application = self.application_picker.currentData()
-        source = (Path(application.executable).stem if self.source.currentData() == "application" and application
+        source = (application.name if self.source.currentData() == "application" and application
                   else self.source.currentText())
         parts = [self.vad_profile.currentText(), source, self.model.currentText().split(" · ")[0],
                  self.language.currentText() + (" → " + self.target.currentText() if target != "off" else ""),
