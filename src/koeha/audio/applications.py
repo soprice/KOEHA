@@ -4,7 +4,7 @@ import os
 import sys
 from ctypes import wintypes
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 MINIMUM_BUILD = 20348
@@ -15,6 +15,14 @@ class Application:
     pid: int
     executable: str
     title: str
+
+    @property
+    def is_edge(self):
+        return PureWindowsPath(self.executable).name.casefold() == "msedge.exe"
+
+    @property
+    def name(self):
+        return "Microsoft Edge" if self.is_edge else PureWindowsPath(self.executable).stem
 
 
 def application_audio_supported():

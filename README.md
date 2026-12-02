@@ -93,7 +93,9 @@ and in the Live model selector.
 1. In **Live**, choose a capture source and spoken language. With **Application audio**,
    choose a running desktop app in **Input** and use **Refresh apps** after opening new apps.
    This captures audio from the app and its child processes, including audio from browser
-   tabs in that process tree. Application audio requires Windows build 20348 or later.
+   tabs in that process tree. When Edge reports playing or paused media to Windows Media
+   Controls, its title appears next to **Microsoft Edge** in the picker. Application audio
+   requires Windows build 20348 or later.
 2. Select **Live Preview** or **Finalized Chunks**. Adjust timing under **Settings → Recognition**.
 3. To translate, create a connection profile in **Settings → Translation API**. In **Live → Setup**, select the profile and target language, then click **Load models** to choose a model from that server. Choose a translation style below Setup.
 4. Click **Start Live**. Use **Floating captions** to open the overlay and **Sessions** to view saved transcripts.
