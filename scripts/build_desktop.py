@@ -27,7 +27,7 @@ def bundle_notices(root: Path, output: Path) -> None:
 
     wheels = (
         "av", "certifi", "h11", "httpcore", "httpx", "idna", "keyring", "numpy",
-        "onnxruntime", "pyaudiowpatch", "pyside6-essentials", "shiboken6",
+        "onnxruntime-directml", "pyaudiowpatch", "pyside6-essentials", "shiboken6",
         "winrt-runtime", "winrt-windows-foundation", "winrt-windows-foundation-collections",
         "winrt-windows-media-control", "winrt-windows-storage-streams",
     )
