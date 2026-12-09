@@ -31,23 +31,27 @@ def main():
         from koeha.audio.capture import file_audio, frames
         from koeha.audio.pipeline import LivePipeline
         from koeha.audio.vad import VoiceDetector
+        from koeha.audio.vocal import load_music_separator
         from koeha.core.paths import data_root
-        from koeha.core.settings import Settings
+        from koeha.core.settings import MUSIC_VOCAL_VAD, Settings
         from koeha.history.store import export
         from koeha.models.catalog import by_id
-        from koeha.recognition.recognizer import CPU_NOTICE, Recognizer
+        from koeha.recognition.recognizer import CPU_NOTICE, Recognizer, recognition_context
         result = {}
         def receive(caption):
             result[caption.id] = caption
             print(f"{caption.start:.2f}–{caption.end:.2f} {caption.text}", flush=True)
-        decoder = Recognizer(data_root(), by_id(args.model), args.language, status=print)
+        settings = Settings(mode=args.mode, model=args.model, language=args.language, vad_profile=args.vad_profile)
+        decoder = Recognizer(data_root(), by_id(args.model), args.language, recognition_context(settings),
+                             status=print, transcript_mode=settings.cohere_transcript_mode)
         try:
             if decoder.device == "cpu":
                 print(CPU_NOTICE, file=sys.stderr, flush=True)
-            settings = Settings(mode=args.mode, model=args.model, vad_profile=args.vad_profile)
+            separator = load_music_separator(data_root(), status=print) if settings.vad_profile == MUSIC_VOCAL_VAD else None
             pipeline = LivePipeline(settings, decoder, receive, realtime=False,
                                     detector=VoiceDetector(data_root() / "vad/silero.onnx",
-                                                           settings.speech_confidence, profile=settings.vad_profile))
+                                                           settings.speech_confidence, profile=settings.vad_profile),
+                                    separator=separator)
             pipeline.run(frames(file_audio(args.transcribe)))
             export(result.values(), args.output)
         finally:

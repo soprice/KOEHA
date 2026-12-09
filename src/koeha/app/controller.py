@@ -9,12 +9,13 @@ from koeha.audio.applications import application_audio_supported
 from koeha.audio.capture import capture, capture_application, file_audio, frames
 from koeha.audio.pipeline import LivePipeline
 from koeha.audio.vad import VoiceDetector
+from koeha.audio.vocal import load_music_separator
 from koeha.core.paths import data_root
-from koeha.core.settings import Settings
+from koeha.core.settings import MUSIC_VOCAL_VAD, Settings
 from koeha.history.store import History
 from koeha.models.catalog import by_id, delete_model, is_ready, prepare
 from koeha.models.engines import check_engine, delete_engine, repair_engine
-from koeha.recognition.recognizer import CPU_NOTICE, Recognizer
+from koeha.recognition.recognizer import CPU_NOTICE, Recognizer, recognition_context
 from koeha.translation.prompt_profiles import translation_instruction
 from koeha.translation.translator import Translator
 
@@ -178,8 +179,9 @@ class Controller(QObject):
                     self.history.save(session, caption)
                 self.caption.emit(caption)
         try:
-            decoder = Recognizer(self.root, model, settings.language, settings.active_prompt_profile.context,
-                                 self.status.emit, self.stop_event.is_set)
+            extra = {"transcript_mode": settings.cohere_transcript_mode} if model.id.startswith("cohere-transcribe-2") else {}
+            decoder = Recognizer(self.root, model, settings.language, recognition_context(settings),
+                                 self.status.emit, self.stop_event.is_set, **extra)
             if self.stop_event.is_set():
                 return
             if decoder.device == "cpu":
@@ -194,10 +196,16 @@ class Controller(QObject):
             def recognized(caption):
                 emit(caption)
                 translator.submit(caption, system_prompt=self._translation_prompt)
+            separator = None
+            if settings.vad_profile == MUSIC_VOCAL_VAD:
+                separator = load_music_separator(self.root, self.status.emit, self.stop_event.is_set)
+                if self.stop_event.is_set():
+                    return
             self.pipeline = LivePipeline(settings, decoder, recognized, self.level.emit, realtime=file is None,
                                          detector=VoiceDetector(self.root / "vad/silero.onnx",
                                                                 settings.speech_confidence,
-                                                                profile=settings.vad_profile))
+                                                                profile=settings.vad_profile),
+                                         separator=separator)
             self.pipeline.stop = self.stop_event
             if file:
                 source = file_audio(file)
