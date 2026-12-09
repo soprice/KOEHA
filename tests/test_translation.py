@@ -6,8 +6,13 @@ import httpx
 
 from koeha.core.events import Caption
 from koeha.core.settings import Settings
-from koeha.translation.prompt_profiles import SUBTITLE_REQUEST_INSTRUCTION
-from koeha.translation.translator import Translator
+from koeha.translation.prompt_profiles import subtitle_request_instruction
+from koeha.translation.translator import (
+    Translator,
+    clean_translation,
+    needs_language_retry,
+    prepare_source_for_translation,
+)
 
 
 def test_final_translation_survives_api_failure_as_caption_error(monkeypatch):
@@ -90,7 +95,7 @@ def test_live_style_switch_snapshots_requests(monkeypatch):
         if dialogue == "first subtitle":
             first_started.set()
             assert release.wait(3)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "translated"}}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "คำแปล"}}]})
 
     translator = Translator(Settings(target="th", translation_model="test"), output.append, errors.append)
     translator.client.close()
@@ -105,17 +110,20 @@ def test_live_style_switch_snapshots_requests(monkeypatch):
         release.set()
         translator.close()
     assert not errors and [caption.id for caption in output] == [1, 2, 3]
-    for subtitle, style, earlier in (
-        ("already submitted", old_style, ["first subtitle"]),
-        ("new request", "New style", ["first subtitle", "already submitted"]),
-    ):
-        assert payloads[subtitle] == [
-            {"role": "system", "content": style + "\n\n" + SUBTITLE_REQUEST_INSTRUCTION},
-            {"role": "user", "content": "Earlier source subtitles (reference only, oldest first):\n"
-             + json.dumps(earlier, ensure_ascii=False)},
-            {"role": "assistant", "content": "I will use these as reference only."},
-            {"role": "user", "content": subtitle},
-        ]
+    instr = subtitle_request_instruction("th")
+    # Caption 2 keeps the same style, so it receives Caption 1's verified Thai turn directly.
+    assert payloads["already submitted"] == [
+        {"role": "system", "content": old_style + "\n\n" + instr},
+        {"role": "user", "content": "first subtitle"},
+        {"role": "assistant", "content": "คำแปล"},
+        {"role": "user", "content": "already submitted"},
+    ]
+    # Caption 3 switched styles: old-style Thai turns do not bias the new style, while source context stays available.
+    new_req_key = next(k for k in payloads if k.endswith("new request"))
+    assert payloads[new_req_key] == [
+        {"role": "system", "content": "New style\n\n" + instr},
+        {"role": "user", "content": "[Earlier context — do not translate]\nfirst subtitle\nalready submitted\n\n[Translate only this]\nnew request"},
+    ]
 
 
 def test_translator_tags_draft_vs_final_source_and_honors_live_draft_toggle(monkeypatch):
@@ -182,10 +190,22 @@ def test_preview_and_final_requests_use_only_recent_final_source_as_reference(mo
         if not caption.final:
             preview_done.set()
 
+    replies = {
+        "字幕1。": "คำแปลหนึ่ง",
+        "字幕2。": "คำแปลสอง",
+        "字幕3。": "คำแปลสาม",
+        "字幕4。": "คำแปลสี่",
+        "字幕5。": "คำแปลห้า",
+        "次の": "ถัดไป",
+        "次の字幕。": "คำแปลหก",
+        "最後の字幕。": "คำแปลสุดท้าย",
+    }
+
     def respond(request):
         messages = json.loads(request.content)["messages"]
-        requests[messages[-1]["content"]] = messages
-        return httpx.Response(200, json={"choices": [{"message": {"content": "คำแปลเก่า\nข้อความส่วนเกิน"}}]})
+        current = messages[-1]["content"]
+        requests[current] = messages
+        return httpx.Response(200, json={"choices": [{"message": {"content": replies[current]}}]})
 
     translator = Translator(Settings(target="th", translation_model="test"), on_caption, errors.append)
     translator.client.close()
@@ -193,6 +213,8 @@ def test_preview_and_final_requests_use_only_recent_final_source_as_reference(mo
     try:
         for id_ in range(1, 6):
             translator.submit(Caption(id_, id_ - 1, id_, f"字幕{id_}。", True))
+        # Wait for the 5 finals to finish so their verified Thai pairs populate history before preview 6.
+        translator.finals.submit(lambda: None).result(timeout=3)
         translator.submit(Caption(6, 5, 6, "次の", False))
         assert preview_done.wait(3)
         translator.submit(Caption(6, 5, 7, "次の字幕。", True))
@@ -201,7 +223,7 @@ def test_preview_and_final_requests_use_only_recent_final_source_as_reference(mo
         translator.close()
 
     assert not errors
-    system = {"role": "system", "content": translator.system_prompt + "\n\n" + SUBTITLE_REQUEST_INSTRUCTION}
+    system = {"role": "system", "content": translator.system_prompt + "\n\n" + subtitle_request_instruction("th")}
     assert requests["字幕1。"] == [system, {"role": "user", "content": "字幕1。"}]
     recent_source = ["字幕2。", "字幕3。", "字幕4。", "字幕5。"]
     for subtitle, earlier in (
@@ -209,13 +231,12 @@ def test_preview_and_final_requests_use_only_recent_final_source_as_reference(mo
         ("次の字幕。", recent_source),
         ("最後の字幕。", recent_source[1:] + ["次の字幕。"]),
     ):
-        assert requests[subtitle] == [
-            system,
-            {"role": "user", "content": "Earlier source subtitles (reference only, oldest first):\n"
-             + json.dumps(earlier, ensure_ascii=False)},
-            {"role": "assistant", "content": "I will use these as reference only."},
-            {"role": "user", "content": subtitle},
-        ]
+        expected = [system]
+        for src in earlier:
+            expected.append({"role": "user", "content": src})
+            expected.append({"role": "assistant", "content": replies[src]})
+        expected.append({"role": "user", "content": subtitle})
+        assert requests[subtitle] == expected
 
 
 def test_final_translations_preserve_order_and_context_under_variable_latency(monkeypatch):
@@ -248,14 +269,18 @@ def test_final_translations_preserve_order_and_context_under_variable_latency(mo
 
     assert [c.id for c in emitted] == [1, 2, 3]
     assert not errors
-    for subtitle, earlier in (
-        ("音量レベルは正常です。", ["音声テストを開始します。"]),
-        ("このまま録音を続けます。", ["音声テストを開始します。", "音量レベルは正常です。"]),
-    ):
-        _, reference, acknowledgement, current = payloads[subtitle]
-        assert json.loads(reference["content"].split("\n", 1)[1]) == earlier
-        assert acknowledgement == {"role": "assistant", "content": "I will use these as reference only."}
-        assert current == {"role": "user", "content": subtitle}
+    assert payloads["音量レベルは正常です。"][1:] == [
+        {"role": "user", "content": "音声テストを開始します。"},
+        {"role": "assistant", "content": "Starting the audio test."},
+        {"role": "user", "content": "音量レベルは正常です。"},
+    ]
+    assert payloads["このまま録音を続けます。"][1:] == [
+        {"role": "user", "content": "音声テストを開始します。"},
+        {"role": "assistant", "content": "Starting the audio test."},
+        {"role": "user", "content": "音量レベルは正常です。"},
+        {"role": "assistant", "content": "The volume level is normal."},
+        {"role": "user", "content": "このまま録音を続けます。"},
+    ]
 
 
 def test_endpoint_outage_does_not_stall_queue_and_throttles_duplicate_notices(monkeypatch):
@@ -284,11 +309,60 @@ def test_endpoint_outage_does_not_stall_queue_and_throttles_duplicate_notices(mo
 
 
 def test_clean_translation_strips_alien_script_glitches_for_thai():
-    from koeha.translation.translator import clean_translation
-
     assert clean_translation("สวัสดีทุกคน ેણ ยินดีที่ได้พบกัน ધ 100%", "th") == "สวัสดีทุกคน ยินดีที่ได้พบกัน 100%"
     assert clean_translation("Hello ทุกคน! (2026)", "th") == "Hello ทุกคน! (2026)"
     assert clean_translation("こんにちは世界", "ja") == "こんにちは世界"
+    # Strips thinking blocks, Japanese corner brackets, outer quotes, source echoes, and repeat loops.
+    assert clean_translation("<think>internal note</think>\n「ข้อความตัวอย่าง」", "th") == "ข้อความตัวอย่าง"
+    assert clean_translation("“สวัสดีทุกคน”", "th") == "สวัสดีทุกคน"
+    assert clean_translation("こんにちは世界\nสวัสดีโลก", "th") == "สวัสดีโลก"
+    assert clean_translation("คำซ้ำ คำซ้ำ คำซ้ำ คำซ้ำ คำซ้ำ", "th") == "คำซ้ำ คำซ้ำ"
+    assert clean_translation("สนุกมาก ๆ ฮ่า ๆ ๆ 1000000", "th") == "สนุกมาก ๆ ฮ่า ๆ ๆ 1000000"
+
+
+def test_prepare_source_unwraps_lyric_corner_brackets_and_preserves_inline_quotes():
+    assert prepare_source_for_translation("「青い空の下」「歩いていく」") == "青い空の下 歩いていく"
+    assert prepare_source_for_translation("「静かな朝」") == "静かな朝"
+    assert prepare_source_for_translation("彼が「ありがとう」って言った") == "彼が「ありがとう」って言った"
+
+
+def test_language_guard_retries_english_drift_on_final_and_suppresses_bad_draft(monkeypatch):
+    assert needs_language_retry("青い空の下を歩いている", "Walking under the blue sky right now...", "th")
+    assert needs_language_retry("もうすぐ始まる", "I'm already...", "th")
+    assert not needs_language_retry("Demo Studio", "Demo Studio", "th")
+    assert not needs_language_retry("スパチャありがとう", "ขอบคุณสำหรับ Super Chat นะ", "th")
+
+    monkeypatch.setattr("koeha.translation.translator.get_key", lambda _: "")
+    requests, output, errors = [], [], []
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Walking under the blue sky right now"}}]})
+        if len(requests) == 2:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "I'm already here"}}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "เดินอยู่ใต้ท้องฟ้าสีคราม"}}]})
+
+    translator = Translator(Settings(target="th", translation_model="local"), output.append, errors.append)
+    translator.client.close()
+    translator.client = httpx.Client(transport=httpx.MockTransport(respond))
+    try:
+        # Bad English draft is silently suppressed (no flash on screen, no retry).
+        translator.submit(Caption(1, 0.0, 1.0, "「青い空の下」", False))
+        translator.draft_future.result(timeout=3)
+        assert output == []
+        # Final English slip triggers 1 strict Thai retry and publishes clean Thai.
+        translator.submit(Caption(1, 0.0, 2.0, "「青い空の下」「歩いていく」", True))
+    finally:
+        translator.close()
+
+    assert not errors
+    assert len(requests) == 3
+    assert requests[1]["messages"][-1]["content"] == "青い空の下 歩いていく"
+    assert "ภาษาไทย" in requests[2]["messages"][-1]["content"]
+    assert 128 <= requests[1]["max_tokens"] <= 320
+    assert len(output) == 1 and output[0].translation == "เดินอยู่ใต้ท้องฟ้าสีคราม"
 
 
 def test_translator_sends_penalties_on_loopback_and_cleans_garbled_thai(monkeypatch):
@@ -310,4 +384,5 @@ def test_translator_sends_penalties_on_loopback_and_cleans_garbled_thai(monkeypa
     assert payloads[0]["temperature"] == 0
     assert payloads[0]["frequency_penalty"] == 0.1
     assert payloads[0]["repetition_penalty"] == 1.05
+    assert payloads[0]["max_tokens"] == 128
     assert output[0].translation == "สวัสดี ทุกคน"

@@ -110,6 +110,7 @@ THAI = {
     "Stop": "หยุด", "Recognition, translation and session preferences.":
     "ตัวเลือกการถอดเสียง การแปล และการบันทึก",
     "Scene context": "บริบทของฉาก", "Glossary": "อภิธานศัพท์",
+    "Karaoke & lyrics": "คาราโอเกะและเนื้อเพลง",
     "Translate live previews": "แปลข้อความระหว่างพูด", "Save finalized captions in Sessions": "บันทึกข้อความที่ยืนยันแล้วในประวัติ",
     "Save settings": "บันทึกการตั้งค่า", "Interface language": "ภาษาเมนู",
     "General": "ทั่วไป", "Recognition": "การถอดเสียง", "Settings category": "หมวดการตั้งค่า",
