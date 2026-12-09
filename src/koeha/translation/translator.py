@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -14,6 +15,20 @@ SERVICE = "KOEHA.translation"
 SOURCE_HISTORY_LIMIT = 4
 REQUEST_TIMEOUT = 20.0
 ERROR_NOTICE_COOLDOWN = 10.0
+TRANSLATION_FREQUENCY_PENALTY = 0.1
+TRANSLATION_REPETITION_PENALTY = 1.05
+# Allow Thai, ASCII letters/digits/punctuation, whitespace and common subtitle symbols when target is Thai.
+_THAI_DISALLOWED_RE = re.compile(r"[^\u0E00-\u0E7F\x20-\x7E\r\n\t–—…‘’“”♪♫「」『』（）・、。！？]")
+_MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
+
+
+def clean_translation(text: str, target: str) -> str:
+    """Strip stray foreign-script LLM glitches (e.g. Gujarati tokens in Thai subtitles)."""
+    cleaned = text.replace("\ufffd", "").strip()
+    if target == "th":
+        cleaned = _THAI_DISALLOWED_RE.sub("", cleaned)
+        cleaned = "\n".join(_MULTI_SPACE_RE.sub(" ", line).strip() for line in cleaned.splitlines()).strip()
+    return cleaned
 
 
 def get_key(url):
@@ -157,11 +172,18 @@ class Translator:
             messages.append({"role": "user", "content": caption.text})
             url = base_url(self.settings.translation_url)
             headers = _authorization_headers(self.key)
-            response = self.client.post(url + "/chat/completions", headers=headers, follow_redirects=False, json={
-                "model": self.settings.translation_model, "messages": messages, "max_tokens": 1024, **self.sampling,
-            })
+            payload = {
+                "model": self.settings.translation_model,
+                "messages": messages,
+                "max_tokens": 1024,
+                "frequency_penalty": TRANSLATION_FREQUENCY_PENALTY,
+                **self.sampling,
+            }
+            if is_loopback_url(url):
+                payload["repetition_penalty"] = TRANSLATION_REPETITION_PENALTY
+            response = self.client.post(url + "/chat/completions", headers=headers, follow_redirects=False, json=payload)
             response.raise_for_status()
-            text = response.json()["choices"][0]["message"]["content"].strip()
+            text = clean_translation(response.json()["choices"][0]["message"]["content"], self.settings.target)
         except Exception as error:
             if caption.final:
                 message = request_error_message(error, self.key)
