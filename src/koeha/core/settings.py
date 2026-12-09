@@ -10,6 +10,7 @@ from koeha.translation.prompt_profiles import PromptProfile, default_prompt_prof
 SPEECH_VAD = "speech"
 MUSIC_VOCAL_VAD = "music-vocal"
 VAD_PROFILES = (SPEECH_VAD, MUSIC_VOCAL_VAD)
+COHERE_TRANSCRIPT_MODES = ("verbatim", "clean")
 MAX_OVERLAY_DELAY = 3600
 OVERLAY_FLOW_SMART_DUAL = "smart_dual"
 OVERLAY_FLOW_COMMITTED = "committed"
@@ -75,6 +76,7 @@ class Settings:
     sidebar_collapsed: bool = False
     transcript_layout: str = "dual"
     vad_profile: str = SPEECH_VAD
+    cohere_transcript_mode: str = "verbatim"
     overlay_timing: str = OVERLAY_FLOW_SMART_DUAL
     overlay_live_mode: str = OVERLAY_LIVE_FULL
     overlay_delay_seconds: float = 0.0
@@ -124,6 +126,8 @@ class Settings:
             raise ValueError("Unknown delivery mode")
         if self.vad_profile not in VAD_PROFILES:
             raise ValueError("Unknown voice detection profile")
+        if self.cohere_transcript_mode not in COHERE_TRANSCRIPT_MODES:
+            raise ValueError("Unknown Cohere transcript mode")
         if self.overlay_timing not in OVERLAY_TIMING_MODES:
             raise ValueError("Unknown floating caption timing mode")
         if self.overlay_live_mode not in OVERLAY_LIVE_MODES:
@@ -180,6 +184,9 @@ class Settings:
             if not isinstance(profiles, list) or any(not isinstance(p, dict) for p in profiles):
                 raise ValueError("Invalid connection profiles")
             data["translation_profiles"] = [_from_fields(ConnectionProfile, p) for p in profiles]
+        # Migrate removed model IDs cleanly to the default model.
+        if data.get("model") in {"parakeet-ja", "fun-asr", "nemotron"}:
+            data["model"] = "qwen3-asr"
         # Migrate pre-FloaSub timing modes ("immediate" / "delayed").
         legacy_timing = data.get("overlay_timing")
         if legacy_timing == "delayed":

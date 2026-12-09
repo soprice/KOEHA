@@ -114,7 +114,7 @@ def test_style_autosave_preserves_other_settings_and_reopens(studio):
     from koeha.app.controller import Controller
     from koeha.ui.main_window import MainWindow
     editor = studio.overlay_editor
-    studio.model.setCurrentIndex(studio.model.findData("fun-asr"))
+    studio.model.setCurrentIndex(studio.model.findData("whisper-large-v3"))
     editor.colors["source_text_color"].edit.setText("#ffdd44")
     editor.colors["source_text_color"].edit.editingFinished.emit()
     editor.checks["text_outline_enabled"].setChecked(True)

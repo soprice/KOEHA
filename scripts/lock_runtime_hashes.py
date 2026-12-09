@@ -15,7 +15,7 @@ TARGET = ["--python-version", "3.12", "--python-platform", "x86_64-pc-windows-ms
           "--generate-hashes", "--no-header", "--no-annotate", "--quiet"]
 PYTORCH = ["--extra-index-url", "https://download.pytorch.org/whl/cu128", "--index-strategy", "unsafe-best-match"]
 # Build dependencies come from PyPI only; the runtime locks also need the CUDA wheels.
-SOURCES = {"transformers.txt": PYTORCH, "nemo.txt": PYTORCH, "build-constraints.txt": []}
+SOURCES = {"transformers.txt": PYTORCH, "build-constraints.txt": []}
 
 
 def main():

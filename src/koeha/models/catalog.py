@@ -30,15 +30,23 @@ class Model:
     size: str
 
 
+COHERE_LANGUAGES = ("ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh")
+COHERE_GGUF_FILES = {
+    "cohere-transcribe-2-q8_0.gguf": "4f9e7fa9b5af1f4f993d6984f2218ffa38502a8578dc821f99aecefbea561820",
+}
+COHERE_NANO_GGUF_FILES = {
+    "cohere-transcribe-2-nano-q8_0.gguf": "190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037",
+}
+
 MODELS = tuple(sorted((
+    Model("cohere-transcribe-2", "Cohere Transcribe 2 · 2B", "cstr/cohere-transcribe-2.0-GGUF",
+          "22225efed010d41d55c7b6e188111088fab07be4", "transformers", COHERE_LANGUAGES,
+          "Apache-2.0", "2.31 GB · CUDA GGUF"),
+    Model("cohere-transcribe-2-nano", "Cohere Transcribe 2 Nano · 450M", "cstr/cohere-transcribe-2.0-nano-GGUF",
+          "e6ea048e799a67d0d41085ccb48d72f34a6aaecb", "transformers", COHERE_LANGUAGES,
+          "Apache-2.0", "0.50 GB · CUDA GGUF"),
     Model("qwen3-asr", "Qwen3 ASR · 1.7B", "ggml-org/Qwen3-ASR-1.7B-GGUF",
           "36a678687ba7d07a74ca70ccb0e36902e005fb80", "llama", (), "Apache-2.0", "2.52 GB"),
-    Model("parakeet-ja", "Parakeet TDT-CTC · 0.6B JA", "nvidia/parakeet-tdt_ctc-0.6b-ja",
-          "44edb27eea9317daf89333e75eb830db4b1cc298", "nemo", ("ja",), "CC-BY-4.0", "2.5 GB + runtime"),
-    Model("fun-asr", "Fun-ASR-Nano-2512", "FunAudioLLM/Fun-ASR-Nano-2512-hf",
-          "7ef6cafdc445b5beff0b730cbeb51952c793ca6e", "transformers", ("zh", "en", "ja"), "Apache-2.0", "2 GB + runtime"),
-    Model("nemotron", "Nemotron 3.5 ASR Streaming · 0.6B", "nvidia/nemotron-3.5-asr-streaming-0.6b",
-          "ea30d66debe3740a08b573244286791d423d6b3e", "transformers", (), "OpenMDW-1.1", "2.5 GB + runtime"),
     Model("whisper-large-v3", "Whisper Large v3", "openai/whisper-large-v3",
           "06f233fe06e710322aca913c1bc4249a0d71fce1", "transformers", (), "Apache-2.0", "3.09 GB + runtime"),
     Model("whisper-large-v3-turbo", "Whisper Large v3 Turbo", "openai/whisper-large-v3-turbo",
@@ -64,8 +72,7 @@ WORKER_VERSION = 3
 # of the locked versions, so first-index cannot resolve the locks.
 RUNTIME_LOCKS = Path(__file__).parent / "runtime_locks"
 # Source builds would fetch their build backend outside the runtime lock. Transformers is
-# wheel-only, so builds are refused. NeMo has four sdist-only packages, so their build
-# backend (setuptools) is pinned by hash in build-constraints.hashes.txt instead.
+# wheel-only, so builds are refused.
 WHEEL_ONLY_RUNTIMES = {"transformers"}
 
 
@@ -211,6 +218,15 @@ def known_runtime_damage(root, runtime):
         return True
 
 
+def cohere_worker_python() -> Path | None:
+    """Return the isolated .venv-cohere Python executable when available."""
+    override = os.environ.get("KOEHA_COHERE_PYTHON")
+    if override and Path(override).is_file():
+        return Path(override)
+    repo_venv = Path(__file__).resolve().parents[3] / ".venv-cohere" / "Scripts" / "python.exe"
+    return repo_venv if repo_venv.is_file() else None
+
+
 def is_ready(root, model):
     folder = root / "models" / model.id
     receipt = folder / "ready.json"
@@ -220,6 +236,8 @@ def is_ready(root, model):
         record = json.loads(receipt.read_text(encoding="utf-8"))
         if record["revision"] != model.revision or not all((folder / f).is_file() for f in record["files"]):
             return False
+        if model.id.startswith("cohere-transcribe-2") and cohere_worker_python() is not None:
+            return (root / "vad/silero.onnx").is_file()
         runtime = root / "runtimes/llama/llama-server.exe" if model.runtime == "llama" else worker_python(root, model.runtime)
         if model.runtime != "llama":
             installed = json.loads((runtime.parent.parent / "installed.json").read_text(encoding="utf-8"))
@@ -265,6 +283,10 @@ def delete_model(root, model):
 
 
 def _model_files(model, entries):
+    if model.id == "cohere-transcribe-2":
+        return dict(COHERE_GGUF_FILES)
+    if model.id == "cohere-transcribe-2-nano":
+        return dict(COHERE_NANO_GGUF_FILES)
     selected = {}
     for entry in entries:
         name = entry["rfilename"]
@@ -272,14 +294,13 @@ def _model_files(model, entries):
             # Repositories also contain redundant FP32, Flax and PyTorch copies of the weights.
             include = name in WHISPER_ASSETS
         else:
-            extensions = (".json", ".model", ".txt", ".tiktoken", ".jinja", ".jinja2", ".yaml")
-            extensions += (".nemo",) if model.runtime == "nemo" else (".safetensors",)
+            extensions = (".json", ".model", ".txt", ".tiktoken", ".jinja", ".jinja2", ".yaml", ".safetensors")
             include = "/" not in name and (name.endswith(extensions) or name.startswith(("LICENSE", "NOTICE")))
         if include:
             selected[name] = entry.get("lfs", {}).get("sha256")
     if model.id.startswith("whisper-") and not WHISPER_ASSETS.issubset(selected):
         raise RuntimeError("Whisper manifest is missing required model or tokenizer files")
-    if not any(name.endswith((".safetensors", ".nemo")) for name in selected):
+    if not any(name.endswith(".safetensors") for name in selected):
         raise RuntimeError("Model manifest has no supported weights")
     return selected
 
@@ -332,7 +353,8 @@ def prepare(root, model, progress=lambda _: None, cancel=lambda: False):
     for index, (name, digest) in enumerate(selected.items(), 1):
         download(f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{name}",
                  folder / name, digest, report, cancel, f"{name} ({index}/{len(selected)})")
-    if model.runtime != "llama":
+    if model.runtime != "llama" and not (
+            model.id.startswith("cohere-transcribe-2") and cohere_worker_python() is not None):
         install_worker(root, model.runtime, _reporter(progress, 3, "Inference runtime"), cancel)
     if cancel():
         raise InterruptedError("Model setup cancelled")
@@ -656,7 +678,7 @@ def _install_clean_worker(root, runtime, python, uv, report, cancel):
         if check:
             raise RuntimeError(f"Inference runtime health check failed. Details: {log}")
         # Same audit as Engines → Check: every locked package at its exact version with intact
-        # files, plus importing torch, torchaudio, transformers and (for NeMo) the ASR models.
+        # files, plus importing torch, torchaudio and transformers.
         issues = _validate_runtime(runtime, python, run)
         if issues:
             output.write("Validation issues:\n" + json.dumps(issues, indent=2) + "\n")

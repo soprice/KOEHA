@@ -174,9 +174,9 @@ def test_check_reports_busy_and_changes_nothing_while_another_process_installs(t
 
 
 def test_busy_check_does_not_create_a_missing_runtime_folder(tmp_path):
-    environment = models.worker_python(tmp_path, "nemo").parent.parent
+    environment = models.worker_python(tmp_path, "transformers").parent.parent
     with other_process_holds_lock(environment):
-        report = engines.check_engine(tmp_path, "nemo")
+        report = engines.check_engine(tmp_path, "transformers")
     assert report.busy and not environment.exists()
 
 

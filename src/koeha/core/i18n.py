@@ -132,8 +132,7 @@ THAI = {
     "Check installed files before repairing. Model weights are managed separately in Models.":
     "ตรวจไฟล์ที่ติดตั้งก่อนซ่อมแซม สำหรับไฟล์โมเดลให้จัดการในหน้าโมเดล",
     "Qwen3 ASR · GPU acceleration with Vulkan": "Qwen3 ASR · ใช้ GPU ผ่าน Vulkan",
-    "Parakeet · NVIDIA NeMo and PyTorch": "Parakeet · ใช้ NVIDIA NeMo และ PyTorch",
-    "Fun-ASR, Nemotron and Whisper · shared framework": "เฟรมเวิร์กที่ใช้ร่วมกันสำหรับ Fun-ASR, Nemotron และ Whisper",
+    "Whisper · PyTorch CUDA framework": "Whisper · ใช้เฟรมเวิร์ก PyTorch CUDA",
     "Shared voice activity detector for all models": "ตัวตรวจจับเสียงพูดที่ใช้ร่วมกันทุกโมเดล",
     "Repairing runtime": "กำลังซ่อมระบบประมวลผล", "Runtime operation cancelled": "ยกเลิกการตรวจหรือซ่อมแล้ว",
     "Checking packages and file hashes": "กำลังตรวจแพ็กเกจและ checksum ของไฟล์",
@@ -212,6 +211,8 @@ THAI = {
     "Downloading PyTorch (about 2.6 GB)": "ดาวน์โหลด PyTorch (ประมาณ 2.6 GB)",
     "Installing model libraries": "ติดตั้งไลบรารีของโมเดล", "Checking runtime": "ตรวจสอบระบบประมวลผล",
     "Loading recognition model": "กำลังโหลดโมเดลถอดเสียง", "Warming up recognition model": "กำลังอุ่นเครื่องโมเดลถอดเสียง",
+    "Downloading vocal separator (Kim Vocal 2)": "กำลังดาวน์โหลดตัวแยกเสียงร้อง (Kim Vocal 2)",
+    "Loading vocal separator (Kim Vocal 2)": "กำลังโหลดตัวแยกเสียงร้อง (Kim Vocal 2)",
     "Listening": "กำลังฟัง", "Transcribing file": "กำลังถอดเสียงจากไฟล์",
     "Stopping; finishing the last audio window": "กำลังหยุด และประมวลผลเสียงช่วงสุดท้าย",
     "Finishing pending translations": "กำลังแปลข้อความที่ค้างอยู่ให้เสร็จ",
