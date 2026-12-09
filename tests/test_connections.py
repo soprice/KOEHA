@@ -58,15 +58,15 @@ def test_combined_settings_keep_application_audio_and_sampling(tmp_path):
         "application_path": "C:/Apps/player.exe",
         "overlay_timing": "delayed",
         "overlay_delay_seconds": 1.5,
-        "translation_profile": "9router",
+        "translation_profile": "local-router",
         "translation_profiles": [{
-            "id": "9router", "name": "9router", "provider": "custom",
-            "url": "http://192.168.31.198:20128/v1", "model": "cx/gpt-6-luna",
+            "id": "local-router", "name": "local-router", "provider": "custom",
+            "url": "http://192.168.1.2:1234/v1", "model": "demo/chat-model",
             "temperature": 0.9, "top_p": None,
         }],
-        "prompt_profile": "meda",
+        "prompt_profile": "custom-vtuber",
         "prompt_profiles": [{
-            "id": "meda", "name": "meda", "system_prompt": "Translate to {target_language}.",
+            "id": "custom-vtuber", "name": "custom-vtuber", "system_prompt": "Translate to {target_language}.",
             "future_flag": True,
         }],
     }))
@@ -75,10 +75,10 @@ def test_combined_settings_keep_application_audio_and_sampling(tmp_path):
     assert settings.source == "application"
     assert settings.application_path == "C:/Apps/player.exe"
     assert (settings.overlay_timing, settings.overlay_delay_seconds) == ("committed", 1.5)
-    assert settings.translation_profile == "9router"
-    assert settings.translation_model == "cx/gpt-6-luna"
-    assert settings.prompt_profile == "meda"
-    assert settings.active_prompt_profile.name == "meda"
+    assert settings.translation_profile == "local-router"
+    assert settings.translation_model == "demo/chat-model"
+    assert settings.prompt_profile == "custom-vtuber"
+    assert settings.active_prompt_profile.name == "custom-vtuber"
     settings.save(path)
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["translation_profiles"][0]["temperature"] == 0.9
