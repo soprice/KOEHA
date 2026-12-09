@@ -281,3 +281,33 @@ def test_endpoint_outage_does_not_stall_queue_and_throttles_duplicate_notices(mo
     assert all(c.translation_error == "HTTP 503" for c in emitted[:5])
     assert emitted[5].translation == "Service recovered."
     assert len(errors) == 1
+
+
+def test_clean_translation_strips_alien_script_glitches_for_thai():
+    from koeha.translation.translator import clean_translation
+
+    assert clean_translation("ฉันยังร้องเพลง ેણ อยู่ตรงนี้ ધ 100%", "th") == "ฉันยังร้องเพลง อยู่ตรงนี้ 100%"
+    assert clean_translation("Still singing ตรงนี้! (2026)", "th") == "Still singing ตรงนี้! (2026)"
+    assert clean_translation("まだここで歌ってる", "ja") == "まだここで歌ってる"
+
+
+def test_translator_sends_penalties_on_loopback_and_cleans_garbled_thai(monkeypatch):
+    monkeypatch.setattr("koeha.translation.translator.get_key", lambda _: "")
+    payloads = []
+    output, errors = [], []
+
+    def respond(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ยังร้องเพลง ેણ อยู่ตรงนี้ ધ"}}]})
+
+    translator = Translator(Settings(target="th", translation_model="local"), output.append, errors.append)
+    translator.client.close()
+    translator.client = httpx.Client(transport=httpx.MockTransport(respond))
+    translator.submit(Caption(1, 0.0, 2.0, "まだここで歌ってる", True))
+    translator.close()
+
+    assert not errors
+    assert payloads[0]["temperature"] == 0
+    assert payloads[0]["frequency_penalty"] == 0.1
+    assert payloads[0]["repetition_penalty"] == 1.05
+    assert output[0].translation == "ยังร้องเพลง อยู่ตรงนี้"
