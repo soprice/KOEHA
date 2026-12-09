@@ -1,4 +1,3 @@
-import json
 import re
 import threading
 import time
@@ -9,26 +8,120 @@ import httpx
 import keyring
 
 from koeha.translation.connection_profiles import base_url, is_loopback_url
-from koeha.translation.prompt_profiles import SUBTITLE_REQUEST_INSTRUCTION, translation_instruction
+from koeha.translation.prompt_profiles import (
+    subtitle_request_instruction,
+    translation_instruction,
+)
 
 SERVICE = "KOEHA.translation"
 SOURCE_HISTORY_LIMIT = 4
+HISTORY_CACHE_LIMIT = 64
 REQUEST_TIMEOUT = 20.0
 ERROR_NOTICE_COOLDOWN = 10.0
 TRANSLATION_FREQUENCY_PENALTY = 0.1
 TRANSLATION_REPETITION_PENALTY = 1.05
 # Allow Thai, ASCII letters/digits/punctuation, whitespace and common subtitle symbols when target is Thai.
-_THAI_DISALLOWED_RE = re.compile(r"[^\u0E00-\u0E7F\x20-\x7E\r\n\t–—…‘’“”♪♫「」『』（）・、。！？]")
+_THAI_DISALLOWED_RE = re.compile(r"[^\u0E00-\u0E7F\x20-\x7E\r\n\t–—…‘’“”♪♫（）・、。！？]")
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINK_OPEN_RE = re.compile(r"<think>.*", re.DOTALL | re.IGNORECASE)
+_CORNER_QUOTE_CHAIN_RE = re.compile(r"^(?:[「『][^「」『』]+[」』]\s*)+$")
+_CORNER_QUOTE_INNER_RE = re.compile(r"[「『]([^「」『』]+)[」』]")
+_CORNER_BOUNDARY_RE = re.compile(r"[」』]\s*[「『]")
+_CORNER_BRACKETS_RE = re.compile(r"[「」『』]")
+_REPEAT_LOOP_RE = re.compile(r"([^\d\n]{2,24}?)([ \t]*\1){3,}")
 _MULTI_SPACE_RE = re.compile(r"[ \t]{2,}")
+_HAS_THAI_RE = re.compile(r"[\u0E00-\u0E7F]")
+_HAS_CJK_KANA_RE = re.compile(r"[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]")
+_TARGET_SCRIPT_RE = {
+    "th": _HAS_THAI_RE,
+    "ja": re.compile(r"[\u3040-\u30FF\u4E00-\u9FFF]"),
+    "ko": re.compile(r"[\uAC00-\uD7AF]"),
+    "zh": re.compile(r"[\u4E00-\u9FFF]"),
+}
+_LATIN_WORDS_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
+_ENGLISH_FUNCTION_WORDS = frozenset({
+    "a", "am", "an", "and", "are", "already", "be", "been", "but", "can", "can't", "could",
+    "did", "do", "does", "don't", "for", "from", "had", "has", "have", "he", "her", "here",
+    "him", "his", "how", "i", "i'd", "i'll", "i'm", "i've", "in", "into", "is", "it", "it's",
+    "just", "me", "my", "no", "not", "now", "of", "on", "or", "our", "out", "right", "she",
+    "so", "that", "that's", "the", "their", "them", "there", "they", "they're", "this", "to",
+    "too", "us", "was", "we", "we're", "were", "what", "when", "where", "who", "why", "will",
+    "with", "won't", "would", "yes", "yet", "you", "you're", "your",
+})
+_OUTER_QUOTE_PAIRS = (('"', '"'), ("“", "”"), ("'", "'"), ("‘", "’"))
+_RETRY_LANGUAGE_NAMES = {
+    "th": "Thai script (ภาษาไทย)",
+    "ja": "Japanese (日本語)",
+    "ko": "Korean (한국어)",
+    "zh": "Chinese (中文)",
+}
+
+
+def prepare_source_for_translation(text: str) -> str:
+    """Unwrap decorative ASR lyric corner brackets (e.g. 「A」「B」) while preserving real inline quotes."""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    if _CORNER_QUOTE_CHAIN_RE.fullmatch(cleaned):
+        parts = [part.strip() for part in _CORNER_QUOTE_INNER_RE.findall(cleaned) if part.strip()]
+        cleaned = " ".join(parts)
+    return _MULTI_SPACE_RE.sub(" ", cleaned).strip()
+
+
+def _strip_outer_quotes(text: str) -> str:
+    for open_q, close_q in _OUTER_QUOTE_PAIRS:
+        if len(text) >= 2 and text[0] == open_q and text[-1] == close_q and close_q not in text[1:-1]:
+            return text[1:-1].strip()
+    return text
 
 
 def clean_translation(text: str, target: str) -> str:
-    """Strip stray foreign-script LLM glitches (e.g. Gujarati tokens in Thai subtitles)."""
-    cleaned = text.replace("\ufffd", "").strip()
+    """Clean LLM artifacts: thinking tags, stray brackets/scripts, source echoes, and repetition loops."""
+    cleaned = _THINK_BLOCK_RE.sub("", text or "")
+    cleaned = _THINK_OPEN_RE.sub("", cleaned)
+    cleaned = cleaned.replace("\ufffd", "").strip()
     if target == "th":
+        lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+        if len(lines) > 1 and any(_HAS_THAI_RE.search(line) for line in lines):
+            # Drop leaked Japanese/CJK source lines when a real Thai translation line is present.
+            lines = [line for line in lines if _HAS_THAI_RE.search(line) or not _HAS_CJK_KANA_RE.search(line)]
+        cleaned = "\n".join(lines)
+        cleaned = _CORNER_BOUNDARY_RE.sub(" ", cleaned)
+        cleaned = _CORNER_BRACKETS_RE.sub("", cleaned)
         cleaned = _THAI_DISALLOWED_RE.sub("", cleaned)
-        cleaned = "\n".join(_MULTI_SPACE_RE.sub(" ", line).strip() for line in cleaned.splitlines()).strip()
+    cleaned = _REPEAT_LOOP_RE.sub(lambda match: match.group(1) + match.group(2), cleaned)
+    lines = [_MULTI_SPACE_RE.sub(" ", line).strip() for line in cleaned.splitlines()]
+    cleaned = "\n".join(line for line in lines if line).strip()
+    if target == "th":
+        cleaned = _strip_outer_quotes(cleaned)
     return cleaned
+
+
+def needs_language_retry(source: str, translation: str, target: str) -> bool:
+    """Detect when a non-English target (e.g. Thai) accidentally drifted into an English reply."""
+    script_re = _TARGET_SCRIPT_RE.get(target)
+    if script_re is None or not translation.strip():
+        return False
+    if script_re.search(translation):
+        return False
+    latin_words = _LATIN_WORDS_RE.findall(translation)
+    if not latin_words:
+        return False
+    # Preserve short proper nouns / English titles copied verbatim from the source (e.g. "RK Music").
+    if len(latin_words) <= 3 and translation.strip().casefold() in source.casefold():
+        return False
+    if len(latin_words) >= 3:
+        return True
+    if len(latin_words) >= 2 and any(word.casefold() in _ENGLISH_FUNCTION_WORDS for word in latin_words):
+        return True
+    return False
+
+
+def _max_tokens_for(text: str, *, loopback: bool) -> int:
+    """Bound completion length so runaway loops cannot stall the sequential translation queue."""
+    if loopback:
+        return max(128, min(320, len(text) * 6))
+    return max(256, min(512, len(text) * 8))
 
 
 def get_key(url):
@@ -100,8 +193,10 @@ class Translator:
         self.lock = threading.Lock()
         self.last_committed = 0
         self.source_history = {}
+        self.translation_history = {}
         self.draft_future = None
         self.last_draft = 0
+        self._last_draft_key = (None, "")
         self.draft_enabled = settings.draft_translation
         self.last_error_notice = 0.0
         self.last_error_message = ""
@@ -115,9 +210,13 @@ class Translator:
                 self.draft_enabled = enabled
                 self.draft_revision += 1
                 self.last_draft = 0
+                self._last_draft_key = (None, "")
 
     def submit(self, caption, *, system_prompt=None):
         if self.settings.target == "off" or not caption.text:
+            return
+        prepared = prepare_source_for_translation(caption.text)
+        if not prepared:
             return
         with self.lock:
             if self.closed:
@@ -126,64 +225,110 @@ class Translator:
                 self.system_prompt = system_prompt
                 self.draft_revision += 1
                 self.last_draft = 0
-            reference = tuple(text for caption_id, text in sorted(self.source_history.items())
-                              if caption_id < caption.id)
+                self._last_draft_key = (None, "")
             if caption.final:
                 self.last_committed = max(self.last_committed, caption.id)
                 # Capture source context as speech is recognized, even if translation falls behind.
-                self.source_history[caption.id] = caption.text
-                if len(self.source_history) > SOURCE_HISTORY_LIMIT:
-                    del self.source_history[min(self.source_history)]
+                # Retain up to HISTORY_CACHE_LIMIT entries so queued finals do not evict context for earlier jobs.
+                self.source_history[caption.id] = prepared
+                while len(self.source_history) > HISTORY_CACHE_LIMIT:
+                    oldest = min(self.source_history)
+                    del self.source_history[oldest]
+                    self.translation_history.pop(oldest, None)
                 if len(self.final_jobs) >= 64:
                     self.on_caption(replace(caption, translation_error="Translation queue is full"))
                     return
                 job = object()
-                future = self.finals.submit(self._translate, caption, self.system_prompt, reference, job=job)
+                future = self.finals.submit(self._translate, caption, prepared, self.system_prompt, job=job)
                 self.final_jobs[job] = future, caption
             elif (not self.draft_enabled or caption.id <= self.last_committed or
+                  self._last_draft_key == (caption.id, prepared) or
                   time.monotonic() - self.last_draft < .8 or
                   (self.draft_future and not self.draft_future.done())):
                 return
             else:
                 self.last_draft = time.monotonic()
+                self._last_draft_key = (caption.id, prepared)
                 self.draft_future = self.drafts.submit(
-                    self._translate, caption, self.system_prompt, reference, revision=self.draft_revision,
+                    self._translate, caption, prepared, self.system_prompt, revision=self.draft_revision,
                 )
 
     def _draft_is_stale(self, caption, revision):
         return (not self.draft_enabled or caption.id <= self.last_committed or
                 self.closed or revision != self.draft_revision)
 
-    def _translate(self, caption, prompt, reference, *, job=None, revision=None):
+    def _history_snapshot(self, caption_id, prompt):
+        """Return recent (source, matching-style translation or None) entries older than caption_id."""
+        with self.lock:
+            entries = []
+            for cid, source in sorted(self.source_history.items()):
+                if cid >= caption_id:
+                    continue
+                saved = self.translation_history.get(cid)
+                translation = saved[0] if (saved is not None and saved[1] == prompt) else None
+                entries.append((source, translation))
+            return tuple(entries[-SOURCE_HISTORY_LIMIT:])
+
+    def _build_messages(self, prompt, history, current_text):
+        """Build bilingual multi-turn messages using real verified target-language assistant turns."""
+        instruction = subtitle_request_instruction(self.settings.target)
+        messages = [{"role": "system", "content": prompt + "\n\n" + instruction}]
+        untranslated = []
+        for src, tgt in history:
+            if tgt:
+                messages.append({"role": "user", "content": src})
+                messages.append({"role": "assistant", "content": tgt})
+            else:
+                untranslated.append(src)
+        if untranslated:
+            context_block = "\n".join(untranslated)
+            user_content = f"[Earlier context — do not translate]\n{context_block}\n\n[Translate only this]\n{current_text}"
+        else:
+            user_content = current_text
+        messages.append({"role": "user", "content": user_content})
+        return messages
+
+    def _post_chat(self, url, headers, messages, max_tokens):
+        payload = {
+            "model": self.settings.translation_model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "frequency_penalty": TRANSLATION_FREQUENCY_PENALTY,
+            **self.sampling,
+        }
+        if is_loopback_url(url):
+            payload["repetition_penalty"] = TRANSLATION_REPETITION_PENALTY
+        response = self.client.post(url + "/chat/completions", headers=headers, follow_redirects=False, json=payload)
+        response.raise_for_status()
+        raw = response.json()["choices"][0]["message"]["content"]
+        return clean_translation(raw, self.settings.target)
+
+    def _translate(self, caption, prepared, prompt, *, job=None, revision=None):
         with self.lock:
             if (caption.final and job not in self.final_jobs) or (
                 not caption.final and self._draft_is_stale(caption, revision)
             ):
                 return
+        history = self._history_snapshot(caption.id, prompt)
+        verified_language = True
         try:
-            messages = [{"role": "system", "content": prompt + "\n\n" + SUBTITLE_REQUEST_INSTRUCTION}]
-            if reference:
-                reference_text = "Earlier source subtitles (reference only, oldest first):\n" + json.dumps(
-                    reference, ensure_ascii=False)
-                messages.extend([
-                    {"role": "user", "content": reference_text},
-                    {"role": "assistant", "content": "I will use these as reference only."},
-                ])
-            messages.append({"role": "user", "content": caption.text})
             url = base_url(self.settings.translation_url)
             headers = _authorization_headers(self.key)
-            payload = {
-                "model": self.settings.translation_model,
-                "messages": messages,
-                "max_tokens": 1024,
-                "frequency_penalty": TRANSLATION_FREQUENCY_PENALTY,
-                **self.sampling,
-            }
-            if is_loopback_url(url):
-                payload["repetition_penalty"] = TRANSLATION_REPETITION_PENALTY
-            response = self.client.post(url + "/chat/completions", headers=headers, follow_redirects=False, json=payload)
-            response.raise_for_status()
-            text = clean_translation(response.json()["choices"][0]["message"]["content"], self.settings.target)
+            max_tokens = _max_tokens_for(prepared, loopback=is_loopback_url(url))
+            messages = self._build_messages(prompt, history, prepared)
+            text = self._post_chat(url, headers, messages, max_tokens)
+            if needs_language_retry(prepared, text, self.settings.target):
+                if not caption.final:
+                    return  # Drop wrong-language live previews instead of flashing English.
+                lang_name = _RETRY_LANGUAGE_NAMES.get(self.settings.target, self.settings.target)
+                retry_messages = messages[:-1] + [{
+                    "role": "user",
+                    "content": f"Translate strictly into {lang_name} ONLY (no English translation):\n{prepared}",
+                }]
+                retried = self._post_chat(url, headers, retry_messages, max_tokens)
+                if retried:
+                    text = retried
+                verified_language = not needs_language_retry(prepared, text, self.settings.target)
         except Exception as error:
             if caption.final:
                 message = request_error_message(error, self.key)
@@ -191,16 +336,23 @@ class Translator:
             return
         result = replace(caption, translation=text, translation_draft=not caption.final, translated_source=caption.text)
         if caption.final:
-            self._finish_final(job, result)
+            self._finish_final(job, result, prompt_used=prompt, verified_language=verified_language)
         else:
             with self.lock:
                 if not self._draft_is_stale(caption, revision):
                     self.on_caption(result)
 
-    def _finish_final(self, job, caption):
+    def _finish_final(self, job, caption, *, prompt_used="", verified_language=False):
         with self.lock:
             if self.final_jobs.pop(job, None) is None:
                 return  # Stop already published a cancellation for this caption.
+            if (
+                verified_language
+                and not caption.translation_error
+                and caption.translation
+                and caption.id in self.source_history
+            ):
+                self.translation_history[caption.id] = (caption.translation, prompt_used)
             self.on_caption(caption)
             message = caption.translation_error
             now = time.monotonic()

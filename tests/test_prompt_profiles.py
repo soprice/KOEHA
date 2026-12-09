@@ -9,8 +9,8 @@ from koeha.core.events import Caption
 from koeha.core.settings import Settings
 from koeha.translation.prompt_profiles import (
     DEFAULT_PROMPT,
-    SUBTITLE_REQUEST_INSTRUCTION,
     PromptProfile,
+    subtitle_request_instruction,
     translation_instruction,
 )
 from koeha.ui.main_window import MainWindow
@@ -28,7 +28,9 @@ def test_old_shared_context_and_glossary_migrate_to_every_prompt_profile(tmp_pat
         ]
     path.write_text(json.dumps(data))
     settings = Settings.load(path)
-    assert settings.prompt_profile == "default" and len(settings.prompt_profiles) == (2 if has_profiles else 4)
+    assert settings.prompt_profile == "default" and len(settings.prompt_profiles) == (2 if has_profiles else 5)
+    if not has_profiles:
+        assert any(p.id == "lyrics" and p.name == "Karaoke & lyrics" for p in settings.prompt_profiles)
     assert all(p.context == "game dialogue" and p.glossary == "勇者 = Hero" for p in settings.prompt_profiles)
     instruction = translation_instruction(settings)
     assert instruction.startswith("Translate spoken dialogue into Thai.")
@@ -178,7 +180,7 @@ def test_selected_prompt_is_sent_as_system_and_is_frozen_for_the_session(monkeyp
     messages = payloads[0]["messages"]
     assert messages[0] == {"role": "system", "content":
         "Use literary Thai for Japanese dialogue.\nScene: Fantasy\nGlossary:\n王 = ราชา\n\n"
-        + SUBTITLE_REQUEST_INSTRUCTION}
+        + subtitle_request_instruction("th")}
     assert messages[-1] == {"role": "user", "content": dialogue}
     assert payloads[0]["model"] == "local"
     next_settings = replace(settings, prompt_profile="default", prompt_profiles=Settings().prompt_profiles)
