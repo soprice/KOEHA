@@ -36,7 +36,8 @@ def test_whisper_loads_only_local_assets_with_device_precision(monkeypatch, devi
     assert load_whisper("local-model", device) == (model, processor)
     assert calls == [
         ("local-model", {"local_files_only": True, "trust_remote_code": False}),
-        ("local-model", {"local_files_only": True, "trust_remote_code": False, "dtype": precision}), device]
+        ("local-model", {"local_files_only": True, "trust_remote_code": False, "dtype": precision,
+                         "attn_implementation": "sdpa"}), device]
 
 
 @pytest.mark.parametrize("language", ["auto", "ja", "th"])
@@ -706,6 +707,33 @@ def test_clean_music_hallucinations_filters_notes_markers_and_repeat_loops():
 
 
 @pytest.mark.parametrize("text", [
+    "สล็อตออนไลน์ เว็บตรง",
+    "เว็บพนันออนไลน์ ฝากถอนไม่มีขั้นต่ำ",
+    "ご視聴ありがとうございました。",
+    "最後までご視聴いただきありがとうございました！",
+    "チャンネル登録よろしくお願いします。",
+    "Thanks for watching!",
+    "Subtitles by Amara.org",
+    "】【",
+    "【】",
+])
+def test_clean_music_hallucinations_drops_known_subtitle_spam_and_bracket_junk(text):
+    assert clean_music_hallucinations(text) == ""
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("】【 まだここで歌ってる", "まだここで歌ってる"),
+    ("まだここで歌ってる 】【", "まだここで歌ってる"),
+    ("】綺麗【", "】綺麗【"),
+    ("】だって僕は星だから", "だって僕は星だから"),
+    ("何千と光っていたって たった一つを描いていた", "何千と光っていたって たった一つを描いていた"),
+    ("月並みな正解よりも 僕だけの「らしい」答えを", "月並みな正解よりも 僕だけの「らしい」答えを"),
+])
+def test_clean_music_hallucinations_strips_stray_brackets_and_preserves_lyrics(text, expected):
+    assert clean_music_hallucinations(text) == expected
+
+
+@pytest.mark.parametrize("text", [
     "1000000", "100000円", "2000000人", "ID 7000001", "0.00001", "10,000,000", "１００００００",
     "電話は000000番です"])
 def test_repeat_filter_never_rewrites_numbers(text):
@@ -745,3 +773,67 @@ def test_usage_does_not_count_transducer_blanks():
     assert worker.USAGE == {"tokens": 2, "limit": None}
     worker.record_usage(np.full((1, 27), 9), blank=9)
     assert worker.USAGE["tokens"] == 0
+
+
+def test_whisper_cuda_graph_runner_handles_no_speech_fallback_and_prompt_rescue():
+    class FakeRunner:
+        prev_sot_id = 50362
+
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.encodes = 0
+            self.decodes = []
+
+        def supports(self, features, language):
+            return True
+
+        def resolve_language_id(self, language):
+            return None if language == "auto" else 50266
+
+        def encode(self, features):
+            self.encodes += 1
+
+        def decode_from_cached_encoder(self, lang_id, prompt_list, max_new_tokens, temperature=0.0):
+            self.decodes.append((lang_id, list(prompt_list), max_new_tokens, temperature))
+            return self.responses.pop(0)
+
+    def _model(runner):
+        def unexpected_generate(**kwargs):
+            raise AssertionError("CUDA graph runner should bypass eager model.generate()")
+        return SimpleNamespace(
+            dtype="float16",
+            generation_config=SimpleNamespace(eos_token_id=50257, pad_token_id=50257, no_timestamps_token_id=50364),
+            generate=unexpected_generate,
+            _koeha_cuda_runner=runner,
+        )
+
+    # 1. No-speech skip (no_speech_prob > 0.6 and avg_logprob < -1.0) returns "" with 1 pass.
+    r1 = FakeRunner([([10, 50257], [-1.5, -1.2], 0.85, 50266)])
+    assert transcribe_whisper(_model(r1), TokenProcessor({10: "noise"}), np.zeros(1), "ja", "cuda") == ""
+    assert r1.encodes == 1 and len(r1.decodes) == 1
+
+    # 2. High compression-ratio hallucination loop triggers fallback (temp 0.2) without re-encoding.
+    loop_text = "ご視聴ありがとうございました。" * 6
+    r2 = FakeRunner([
+        ([10, 50257], [-0.2, -0.1], 0.05, 50266),
+        ([11, 50257], [-0.2, -0.1], 0.05, 50266),
+    ])
+    proc2 = TokenProcessor({10: loop_text, 11: "こんにちは"})
+    assert transcribe_whisper(_model(r2), proc2, np.zeros(1), "ja", "cuda") == "こんにちは"
+    assert r2.encodes == 1
+    assert [d[3] for d in r2.decodes] == [0.0, 0.2]
+
+    # 3. Rescuable prompt echo uses pass-1 per-token logprobs directly (zero second pass!).
+    r3_low = FakeRunner([([10, 50257], [-1.4, -0.05], 0.1, 50266)])
+    assert transcribe_whisper(
+        _model(r3_low), TokenProcessor({10: "Dragon"}), np.zeros(1), "ja", "cuda",
+        [50362, 100], "Stream about Dragon Quest"
+    ) == ""
+    assert len(r3_low.decodes) == 1
+
+    r3_high = FakeRunner([([10, 50257], [-0.1, -0.05], 0.1, 50266)])
+    assert transcribe_whisper(
+        _model(r3_high), TokenProcessor({10: "Dragon"}), np.zeros(1), "ja", "cuda",
+        [50362, 100], "Stream about Dragon Quest"
+    ) == "Dragon"
+    assert len(r3_high.decodes) == 1
