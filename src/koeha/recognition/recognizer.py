@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import os
 import queue
 import socket
 import subprocess
@@ -13,12 +14,26 @@ from pathlib import Path
 import httpx
 
 from koeha.core.runtime_tools import external_popen
-from koeha.models.catalog import QWEN_FILES, is_ready, runtime_lock, worker_python
-from koeha.recognition.worker import clean_music_hallucinations
+from koeha.core.settings import MUSIC_VOCAL_VAD
+from koeha.models.catalog import QWEN_FILES, cohere_worker_python, is_ready, runtime_lock, worker_python
+from koeha.recognition.worker import apply_cohere_crispasr_env, clean_music_hallucinations
 
 CPU_NOTICE = ("Recognition is running on the CPU: the inference runtime found no CUDA GPU. "
               "Captions may lag; choose a faster model or longer chunks.")
 LLAMA_MAX_TOKENS = 512
+MUSIC_LYRICS_HINTS = {
+    "ja": "歌詞、日本語の歌、感情、夜、星",
+}
+
+
+def recognition_context(settings) -> str:
+    """Return initial prompt context for ASR, defaulting to a lyrics hint in music-vocal mode."""
+    context = settings.active_prompt_profile.context
+    if context.strip():
+        return context
+    if settings.vad_profile == MUSIC_VOCAL_VAD:
+        return MUSIC_LYRICS_HINTS.get(settings.language, "")
+    return ""
 
 
 def _number(value):
@@ -36,7 +51,8 @@ def wav(pcm):
 
 
 class Recognizer:
-    def __init__(self, root, model, language, context="", status=lambda _: None, cancel=lambda: False):
+    def __init__(self, root, model, language, context="", status=lambda _: None, cancel=lambda: False,
+                 *, transcript_mode="verbatim"):
         if model.languages and language not in model.languages and language != "auto":
             raise ValueError(f"{model.name} does not support {language}")
         self.process = None
@@ -45,6 +61,7 @@ class Recognizer:
         self.client = None
         self.model = model
         self.language = language
+        self.transcript_mode = transcript_mode
         self.cancel = cancel
         # "cuda" or "cpu" as reported by a Python worker; empty when the runtime chooses for itself.
         self.device = ""
@@ -52,8 +69,9 @@ class Recognizer:
         self.latency_total = self.latency_max = self.rate_max = 0.0
         self.tokens_max = 0
         folder = root / "models" / model.id
-        python = None if model.runtime == "llama" else worker_python(root, model.runtime)
-        launch_lock = runtime_lock(python.parent.parent) if python else nullcontext()
+        cohere_python = cohere_worker_python() if model.id.startswith("cohere-transcribe-2") else None
+        python = None if model.runtime == "llama" else (cohere_python or worker_python(root, model.runtime))
+        launch_lock = runtime_lock(python.parent.parent) if python and cohere_python is None else nullcontext()
         try:
             # Keep readiness and process creation atomic with maintenance. After Popen,
             # the Windows launcher image protects the worker, including during warmup.
@@ -67,9 +85,14 @@ class Recognizer:
                     self.responses = queue.Queue()
                     command = [str(python), "-u", str(Path(__file__).with_name("worker.py")),
                                model.id, str(folder), language, context[:1000]]
-                    self.process = external_popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                                  stderr=self.log, text=True, encoding="utf-8",
-                                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    popen_kwargs = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=self.log, text=True, encoding="utf-8",
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    if model.id.startswith("cohere-transcribe-2"):
+                        command.append(transcript_mode)
+                        if next(folder.glob("*.gguf"), None) is not None:
+                            popen_kwargs["env"] = apply_cohere_crispasr_env(use_gpu=True, env=os.environ.copy())
+                    self.process = external_popen(command, **popen_kwargs)
             if python is None:
                 self._start_server(root, folder)
                 status("Warming up recognition model")
