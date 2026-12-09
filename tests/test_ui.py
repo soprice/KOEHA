@@ -202,7 +202,7 @@ def test_overlay_keeps_dragged_position_when_shown_again(studio, app):
 
 def test_closing_during_model_setup_cancels_then_closes(studio, app):
     cancel = threading.Event()
-    studio.controller.jobs["nemotron"] = cancel
+    studio.controller.jobs["whisper-large-v3-turbo"] = cancel
     studio.close()
     app.processEvents()
     assert studio.isVisible()
@@ -224,7 +224,7 @@ def test_cancelled_setup_is_not_reported_as_an_error(app, tmp_path, monkeypatch)
     controller.progress.connect(lambda _, text: progress.append(text))
     finished = []
     controller.models_changed.connect(lambda: finished.append(True))
-    controller.prepare("nemotron")
+    controller.prepare("whisper-large-v3-turbo")
     for _ in range(200):
         if finished:
             break
@@ -237,20 +237,20 @@ def test_cancelled_setup_is_not_reported_as_an_error(app, tmp_path, monkeypatch)
 def test_model_setup_shows_steps_progress_and_cancel(studio, monkeypatch):
     cancelled = []
     monkeypatch.setattr(studio.controller, "cancel", cancelled.append)
-    action, state, bar = studio.model_controls["nemotron"]
-    studio.controller.jobs["nemotron"] = threading.Event()
-    studio.on_preparing("nemotron", True)
+    action, state, bar = studio.model_controls["whisper-large-v3-turbo"]
+    studio.controller.jobs["whisper-large-v3-turbo"] = threading.Event()
+    studio.on_preparing("whisper-large-v3-turbo", True)
     assert action.text() == "Cancel setup" and not bar.isHidden() and studio.activity.isVisible()
-    studio.on_progress("nemotron", Progress("Model files", "model.safetensors (2/5)", "1.00 GB / 2.55 GB", .4, 2, 4))
+    studio.on_progress("whisper-large-v3-turbo", Progress("Model files", "model.safetensors (2/5)", "1.00 GB / 2.55 GB", .4, 2, 4))
     assert state.text().startswith("2/4") and "model.safetensors" in state.text()
     assert bar.maximum() == 1000
-    studio.on_progress("nemotron", Progress("Inference runtime", "Installing model libraries", "0:42 elapsed", None, 3, 4))
+    studio.on_progress("whisper-large-v3-turbo", Progress("Inference runtime", "Installing model libraries", "0:42 elapsed", None, 3, 4))
     assert bar.maximum() == 0
     action.click()
-    assert cancelled == ["nemotron"]
-    studio.on_progress("nemotron", "Setup cancelled; prepare again to resume")
+    assert cancelled == ["whisper-large-v3-turbo"]
+    studio.on_progress("whisper-large-v3-turbo", "Setup cancelled; prepare again to resume")
     studio.controller.jobs.clear()
-    studio.on_preparing("nemotron", False)
+    studio.on_preparing("whisper-large-v3-turbo", False)
     studio.refresh_models()
     assert bar.isHidden() and not studio.activity.isVisible()
     assert "cancelled" in state.text() and action.text() == "Download"
@@ -492,3 +492,18 @@ def test_setup_and_uninstaller_executables_manage_app_and_downloaded_data(tmp_pa
     assert not (data_dir / "vad").exists()
     assert not (data_dir / "settings.json").exists()
     assert unrelated.is_file() and export.is_file()
+
+
+def test_live_model_dropdown_shows_only_installed_models_when_ready(studio, monkeypatch):
+    from koeha.models.catalog import MODELS, by_id
+
+    # With no models installed yet, all catalog models remain visible.
+    assert [studio.model.itemData(i) for i in range(studio.model.count())] == [m.id for m in MODELS]
+
+    ready_ids = {"cohere-transcribe-2", "qwen3-asr"}
+    monkeypatch.setattr("koeha.models.page.is_ready", lambda _root, m: m.id in ready_ids)
+    studio.refresh_models()
+    assert [studio.model.itemData(i) for i in range(studio.model.count())] == [
+        by_id("cohere-transcribe-2").id,
+        by_id("qwen3-asr").id,
+    ]
