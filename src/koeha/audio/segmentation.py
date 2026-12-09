@@ -7,14 +7,25 @@ import numpy as np
 
 from koeha.audio.capture import RATE
 from koeha.core.events import AudioWindow
-from koeha.core.settings import Settings
+from koeha.core.settings import MUSIC_VOCAL_VAD, Settings
 
 OVERLAP_BYTES = int(0.3 * RATE * 2)  # 300 ms acoustic lead-in across forced window splits
+MUSIC_OVERLAP_BYTES = int(0.14 * RATE * 2)  # 140 ms lead-in in music mode to avoid duplicating words
 PREROLL_FRAMES = 20  # 400 ms ring of idle audio kept ahead of a vocal onset
 PHRASE_CAP_SECONDS = 6.0  # keep live sentence windows compact so ASR decoding stays fast
+MUSIC_PHRASE_CAP_SECONDS = 8.0  # allow longer singing phrases before forcing a split
 QUIET_LOOKBACK = int(1.5 * RATE)
+MUSIC_QUIET_LOOKBACK = int(2.0 * RATE)
 QUIET_MIN_SAMPLES = int(0.08 * RATE)
+MUSIC_QUIET_MIN_SAMPLES = int(0.14 * RATE)
 MIN_VOICE_SAMPLES = int(0.2 * RATE)
+MIN_VOICE_SECONDS = 0.2
+MUSIC_MIN_VOICE_SECONDS = 0.45  # filter short intro/instrumental blips in music-vocal mode
+MUSIC_BREATH_PROB_THRESHOLD = 0.20
+BREATH_MIN_LENGTH_SECONDS = 3.2
+MUSIC_BREATH_MIN_LENGTH_SECONDS = 3.2
+BREATH_SILENCE_SECONDS = 0.32
+MUSIC_BREATH_SILENCE_SECONDS = 0.42  # avoid splitting short vocal phrases in music mode
 
 
 class BoundaryFrame(NamedTuple):
@@ -22,6 +33,7 @@ class BoundaryFrame(NamedTuple):
     end: int
     level: float
     speaking: bool
+    vocal_quiet: bool = False
 
     @property
     def samples(self):
@@ -31,6 +43,7 @@ class BoundaryFrame(NamedTuple):
 class Segmenter:
     def __init__(self, settings: Settings, detector=None, *, quiet_boundaries=False):
         self.settings = settings
+        self.music_vocal = settings.vad_profile == MUSIC_VOCAL_VAD
         self.quiet_boundaries = quiet_boundaries and settings.mode == "sentence"
         self.clock = 0.0
         # Keep an independent input sample count for PCM ownership audits.
@@ -43,6 +56,7 @@ class Segmenter:
         self.carryover = b""
         self.voice = 0.0
         self.silence = 0.0
+        self.breath_silence = 0.0
         self.last_preview = 0.0
         self.preview_end_sample = 0
         self.boundary_frames: deque[BoundaryFrame] = deque()
@@ -59,8 +73,10 @@ class Segmenter:
         voice_threshold = self.settings.vad_voice_threshold
         rms_gate = voice_threshold * (0.5 if self.audio else 1.0)
         speaking = self.level >= rms_gate
+        raw_prob = None
         if self.detector is not None:
             speaking = self.detector(pcm) and speaking
+            raw_prob = getattr(self.detector, "probability", None)
         if not self.audio:
             # Keep the latest idle audio unconditionally: a soft onset must survive one quiet frame,
             # such as a stop closure, between it and the first frame that counts as speech.
@@ -87,27 +103,43 @@ class Segmenter:
             self.audio.extend(pcm)
         self.voice += duration if speaking else 0
         self.silence = 0 if speaking else self.silence + duration
+        # In music-vocal mode, measure breath pauses from raw Silero probability rather than
+        # waiting for the ~704 ms vocal hangover to expire.
+        vocal_quiet = not speaking or (
+            self.music_vocal and raw_prob is not None and raw_prob < MUSIC_BREATH_PROB_THRESHOLD
+        )
+        if self.music_vocal and raw_prob is not None:
+            self.breath_silence = self.breath_silence + duration if vocal_quiet else 0.0
+        else:
+            self.breath_silence = self.silence
         if self.quiet_boundaries:
-            self.boundary_frames.append(BoundaryFrame(frame_start, self.sample_clock, self.level, speaking))
-            while self.boundary_frames[0].end <= self.sample_clock - QUIET_LOOKBACK:
+            lookback = MUSIC_QUIET_LOOKBACK if self.music_vocal else QUIET_LOOKBACK
+            self.boundary_frames.append(
+                BoundaryFrame(frame_start, self.sample_clock, self.level, speaking, vocal_quiet)
+            )
+            while self.boundary_frames[0].end <= self.sample_clock - lookback:
                 self.boundary_frames.popleft()
         length = self.clock - self.start
+        phrase_cap = MUSIC_PHRASE_CAP_SECONDS if self.music_vocal else PHRASE_CAP_SECONDS
         limit = (
             self.settings.chunk_seconds
             if self.settings.mode == "chunk"
-            else min(self.settings.max_seconds, PHRASE_CAP_SECONDS)
+            else min(self.settings.max_seconds, phrase_cap)
         )
+        breath_min_length = MUSIC_BREATH_MIN_LENGTH_SECONDS if self.music_vocal else BREATH_MIN_LENGTH_SECONDS
+        breath_pause = MUSIC_BREATH_SILENCE_SECONDS if self.music_vocal else BREATH_SILENCE_SECONDS
         breath_split = (
             self.settings.mode == "sentence"
-            and length >= 3.2
-            and self.silence >= min(0.32, self.settings.pause_seconds)
+            and length >= breath_min_length
+            and self.breath_silence >= min(breath_pause, self.settings.pause_seconds)
         )
         if self.silence >= self.settings.pause_seconds or breath_split or length >= limit:
             forced_split = not breath_split and self.silence < self.settings.pause_seconds and length >= limit
             if forced_split and self.quiet_boundaries:
                 if (split := self._quiet_split()) is not None:
                     return [split]
-            tail = bytes(self.audio[-OVERLAP_BYTES:]) if forced_split and OVERLAP_BYTES else b""
+            overlap = MUSIC_OVERLAP_BYTES if self.music_vocal else OVERLAP_BYTES
+            tail = bytes(self.audio[-overlap:]) if forced_split and overlap else b""
             windows = self.flush()
             self.carryover = tail
             return windows
@@ -124,14 +156,16 @@ class Segmenter:
         frames = list(self.boundary_frames)
         floor = self.settings.vad_voice_threshold * 0.5
         quiet_level = max(floor, 0.35 * float(np.median([frame.level for frame in frames])))
-        earliest = max(self.preview_end_sample, self.sample_clock - QUIET_LOOKBACK)
+        lookback = MUSIC_QUIET_LOOKBACK if self.music_vocal else QUIET_LOOKBACK
+        min_samples = MUSIC_QUIET_MIN_SAMPLES if self.music_vocal else QUIET_MIN_SAMPLES
+        earliest = max(self.preview_end_sample, self.sample_clock - lookback)
         voice_samples = round(self.voice * RATE)
         candidates = []
-        for quiet, group in groupby(frames, lambda f: not f.speaking or f.level <= quiet_level):
+        for quiet, group in groupby(frames, lambda f: f.vocal_quiet or f.level <= quiet_level):
             if not quiet:
                 continue
             run = [frame for frame in group if frame.start >= earliest]
-            if not run or run[-1].end - run[0].start < QUIET_MIN_SAMPLES:
+            if not run or run[-1].end - run[0].start < min_samples:
                 continue
             cut = run[len(run) // 2].start
             suffix = [frame for frame in frames if frame.start >= cut]
@@ -153,6 +187,9 @@ class Segmenter:
         self.silence = sum(frame.samples for frame in takewhile(
             lambda frame: not frame.speaking, reversed(suffix)
         )) / RATE
+        self.breath_silence = sum(frame.samples for frame in takewhile(
+            lambda frame: frame.vocal_quiet, reversed(suffix)
+        )) / RATE
         self.last_preview = self.clock
         self.preview_end_sample = cut
         self.boundary_frames = deque(suffix)
@@ -162,12 +199,15 @@ class Segmenter:
         return AudioWindow(self.sequence, self.start, self.clock, bytes(self.audio), final)
 
     def flush(self) -> list[AudioWindow]:
-        windows = [self._window(True)] if self.audio and self.voice >= 0.2 else []
+        min_voice = MUSIC_MIN_VOICE_SECONDS if self.music_vocal else MIN_VOICE_SECONDS
+        windows = [self._window(True)] if self.audio and self.voice >= min_voice else []
         self.audio.clear()
+        self.preroll.clear()
+        self.audible_run = 0
         if self.quiet_boundaries:
             self.boundary_frames.clear()
         self.carryover = b""
-        self.voice = self.silence = 0.0
+        self.voice = self.silence = self.breath_silence = 0.0
         return windows
 
 

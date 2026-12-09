@@ -5,7 +5,7 @@ from koeha.core.settings import MUSIC_VOCAL_VAD, SPEECH_VAD
 
 HANGOVER_WINDOWS = 2  # ~64 ms bridge for consonant stops without delaying sentence end
 CONTINUITY_WINDOWS = 90  # ~2.9 s vocal phrase continuity window
-VOCAL_CONFIRM_WINDOWS = 3
+VOCAL_CONFIRM_WINDOWS = 5  # ~160 ms of vocal energy required before confirming singing
 VOCAL_SUSTAIN_WINDOWS = 22
 VOCAL_STATE_DECAY = np.float32(0.988)
 VAD_FREQS = np.fft.rfftfreq(512, d=1.0 / 16000)
