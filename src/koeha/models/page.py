@@ -104,6 +104,30 @@ class ModelsPage:
             # A cancelled or failed setup keeps its last message until the next attempt.
             if state.property("setup_message") is None:
                 state.setText(tr("Runtime needs repair" if broken else "Ready · local inference" if ready else "Not installed"))
+        self._refresh_live_model_choices()
+
+    def _refresh_live_model_choices(self):
+        combo = getattr(self, "model", None)
+        if combo is None:
+            return
+        ready = [model for model in MODELS if is_ready(self.controller.root, model)]
+        visible = ready or list(MODELS)
+        current = combo.currentData() or self.controller.settings.model
+        existing = [combo.itemData(i) for i in range(combo.count())]
+        target_ids = [model.id for model in visible]
+        if existing == target_ids:
+            return
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for model in visible:
+                combo.addItem(model.name, model.id)
+            index = combo.findData(current)
+            combo.setCurrentIndex(index if index >= 0 else 0)
+        finally:
+            combo.blockSignals(False)
+        if hasattr(self, "update_summary"):
+            self.update_summary()
 
     def on_preparing(self, model_id, active):
         action, state, bar = self.model_controls[model_id]
