@@ -55,7 +55,8 @@ def test_model_is_not_ready_with_only_weights(tmp_path):
     assert not is_ready(tmp_path, model)
 
 
-def test_worker_runtime_from_an_older_installer_is_not_ready(tmp_path):
+def test_worker_runtime_from_an_older_installer_is_not_ready(tmp_path, monkeypatch):
+    monkeypatch.setattr(models, "cohere_worker_python", lambda: None)
     model = next(m for m in MODELS if m.runtime != "llama")
     folder = tmp_path / "models" / model.id
     folder.mkdir(parents=True)
@@ -150,8 +151,20 @@ def test_long_setup_commands_report_elapsed_time(tmp_path):
 
 def test_model_registry_is_alphabetical_and_includes_both_whisper_variants():
     assert [m.name for m in MODELS] == sorted((m.name for m in MODELS), key=str.casefold)
-    assert {m.id for m in MODELS if m.id.startswith("whisper-")} == {
-        "whisper-large-v3", "whisper-large-v3-turbo"}
+    assert {m.id for m in MODELS} == {
+        "cohere-transcribe-2",
+        "cohere-transcribe-2-nano",
+        "qwen3-asr",
+        "whisper-large-v3",
+        "whisper-large-v3-turbo",
+    }
+
+
+def test_cohere_nano_uses_pinned_q8_0_gguf_asset():
+    nano = models.by_id("cohere-transcribe-2-nano")
+    assert nano.repo == "cstr/cohere-transcribe-2.0-nano-GGUF"
+    files = models._model_files(nano, [])
+    assert files == models.COHERE_NANO_GGUF_FILES
 
 
 @pytest.mark.parametrize("model_id", ["whisper-large-v3", "whisper-large-v3-turbo"])
@@ -216,7 +229,7 @@ def test_delete_model_removes_downloaded_files_and_resets_readiness(tmp_path):
     assert (tmp_path / "runtimes/llama/llama-server.exe").is_file()
 
 
-@pytest.mark.parametrize("runtime", ["transformers", "nemo"])
+@pytest.mark.parametrize("runtime", ["transformers"])
 def test_hashed_runtime_lock_matches_the_version_lock(runtime):
     lock = Path(models.__file__).parent / "runtime_locks" / f"{runtime}.txt"
     pins, hashes, current = {}, {}, None
@@ -268,12 +281,6 @@ def test_runtime_install_verifies_every_package_hash(tmp_path, monkeypatch):
     assert "torch==2.11.0+cu128" in installs[0] and "--constraint" in installs[0]
     receipt = json.loads((worker_python(tmp_path, "transformers").parent.parent / "installed.json").read_text())
     assert receipt["hash_verified"] is True and receipt["hashes_sha256"] == sha256(hashed_lock("transformers"))
-
-
-def test_nemo_install_allows_only_hash_pinned_source_builds():
-    args = models.runtime_pip_args("nemo")
-    assert "--no-build" not in args and "--require-hashes" in args
-    assert args[args.index("--build-constraints") + 1].endswith("build-constraints.hashes.txt")
 
 
 def test_build_constraints_pin_every_build_backend_by_hash():

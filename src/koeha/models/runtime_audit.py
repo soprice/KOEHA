@@ -68,18 +68,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("lock", type=Path)
     parser.add_argument("report", type=Path)
-    parser.add_argument("runtime", choices=["transformers", "nemo"])
+    parser.add_argument("runtime", choices=["transformers"])
     args = parser.parse_args()
     result = inspect_packages(requirements(args.lock))
     if not result["issues"]:
-        modules = ["torch", "torchaudio", "transformers"]
-        if args.runtime == "nemo":
-            modules.append("nemo.collections.asr.models")
-        for module in modules:
+        for module in ("torch", "torchaudio", "transformers"):
             try:
                 importlib.import_module(module)
             except Exception as error:
-                name = "nemo-toolkit" if module.startswith("nemo.") else re.split(r"[.]", module)[0]
+                name = re.split(r"[.]", module)[0]
                 result["issues"].append(dict(kind="import", package=name, detail=str(error)))
     args.report.write_text(json.dumps(result), encoding="utf-8")
 

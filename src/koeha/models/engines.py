@@ -48,8 +48,7 @@ class Engine:
 
 ENGINES = (
     Engine("llama", "llama.cpp · Vulkan", RUNTIME_TAG, "Qwen3 ASR · GPU acceleration with Vulkan"),
-    Engine("nemo", "NeMo · PyTorch CUDA", "2.7.3", "Parakeet · NVIDIA NeMo and PyTorch"),
-    Engine("transformers", "Transformers · PyTorch CUDA", "5.19.0", "Fun-ASR, Nemotron and Whisper · shared framework"),
+    Engine("transformers", "Transformers · PyTorch CUDA", "5.19.0", "Whisper · PyTorch CUDA framework"),
     Engine("vad", "Silero VAD · ONNX", VAD_REVISION[:8], "Shared voice activity detector for all models"),
 )
 
@@ -142,7 +141,7 @@ def _check_engine(root, engine_id, progress=lambda _: None, cancel=lambda: False
             except (OSError, subprocess.TimeoutExpired) as error:
                 report.issues.append(dict(kind="launch", detail=str(error)))
         return report
-    if engine_id not in {"nemo", "transformers"}:
+    if engine_id != "transformers":
         raise ValueError("Unknown inference engine")
     report.verified = False
     python = worker_python(root, engine_id)
@@ -184,7 +183,7 @@ def _check_engine(root, engine_id, progress=lambda _: None, cancel=lambda: False
     return report
 
 
-PYTHON_ENGINES = {"nemo", "transformers"}
+PYTHON_ENGINES = {"transformers"}
 
 
 def _environment(root, engine_id):
@@ -263,7 +262,7 @@ def repair_engine(root, engine_id, progress=lambda _: None, cancel=lambda: False
 
 
 def _repair_python_locked(root, engine_id, progress, cancel):
-    """repair_engine for nemo/transformers; the caller holds runtime_lock throughout."""
+    """repair_engine for transformers; the caller holds runtime_lock throughout."""
     require_idle_runtime(_environment(root, engine_id))
     before = _check_and_record(root, engine_id, progress, cancel)
     if before.healthy and before.verified:
