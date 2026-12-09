@@ -75,6 +75,7 @@ THAI = {
     "System audio / loopback": "เสียงจากระบบ", "Microphone": "ไมโครโฟน",
     "Application audio": "เสียงจากแอป", "Application": "แอป",
     "Choose an application": "เลือกแอป", "Refresh apps": "รีเฟรชรายชื่อแอป",
+    "Captures audio from all Edge tabs in this browser process.": "จับเสียงจากทุกแท็บ Edge ในโพรเซสนี้",
     "Open an app, then refresh the list.": "เปิดแอปแล้วรีเฟรชรายชื่อ",
     "Application audio requires Windows build 20348 or later.": "เสียงจากแอปต้องใช้ Windows บิลด์ 20348 ขึ้นไป",
     "Choose an application in Live before starting.": "เลือกแอปในหน้า Live ก่อนเริ่ม",
