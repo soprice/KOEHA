@@ -16,7 +16,8 @@ dependencies = [
   "keyring>=25,<27",
   "PyAudioWPatch>=0.2.12,<1; sys_platform == 'win32'",
   "winrt-Windows.Media.Control>=4!10.0,<5!0; sys_platform == 'win32'",
-  "onnxruntime>=1.20,<2",
+  "onnxruntime-directml>=1.20,<2; sys_platform == 'win32'",
+  "onnxruntime>=1.20,<2; sys_platform != 'win32'",
 ]
 
 [project.optional-dependencies]
