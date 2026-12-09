@@ -120,7 +120,10 @@ def test_qwen_asr_sends_audio_and_language_without_translation_scene_context(tmp
     scene = "This audio comes from Japanese VTuber and VSinger MEDA."
     decoder = Recognizer(tmp_path, by_id("qwen3-asr"), "ja", scene)
     try:
-        assert decoder.decode(bytes(64000)) == "歌う。"
+        # Pure digital silence is skipped immediately without hitting llama-server.
+        assert decoder.decode(bytes(64000)) == ""
+        assert len(requests) == 1  # only the warmup request
+        assert decoder.decode(b"\x00\x10" * 32000) == "歌う。"
     finally:
         decoder.close()
 
@@ -129,7 +132,48 @@ def test_qwen_asr_sends_audio_and_language_without_translation_scene_context(tmp
         audio, language = payload["messages"]
         assert audio["role"] == "user" and audio["content"][0]["type"] == "input_audio"
         assert language == {"role": "assistant", "content": "language Japanese<asr_text>"}
+        assert payload["cache_prompt"] is True
         assert scene not in json.dumps(payload)
+
+
+def test_qwen_asr_server_command_uses_tuned_llama_flags(tmp_path, monkeypatch):
+    launched = []
+
+    class FakeServer:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(cmd, **kwargs):
+        launched.append(cmd)
+        return FakeServer()
+
+    def respond(request):
+        if request.url.path == "/health":
+            return httpx.Response(200)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "language None<asr_text>"}}]})
+
+    monkeypatch.setattr("koeha.recognition.recognizer.is_ready", lambda *_: True)
+    monkeypatch.setattr("koeha.recognition.recognizer.external_popen", fake_popen)
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "koeha.recognition.recognizer.httpx.Client",
+        lambda **_: real_client(transport=httpx.MockTransport(respond)),
+    )
+    decoder = Recognizer(tmp_path, by_id("qwen3-asr"), "ja")
+    decoder.close()
+    assert len(launched) == 1
+    cmd = launched[0]
+    assert cmd[cmd.index("-c") + 1] == "2048"
+    assert cmd[cmd.index("-fa") + 1] == "on"
+    assert cmd[cmd.index("-b") + 1] == "1024"
+    assert cmd[cmd.index("-ub") + 1] == "1024"
+    assert "-t" in cmd and 4 <= int(cmd[cmd.index("-t") + 1]) <= 8
 
 
 @pytest.mark.parametrize("removed_model", ["parakeet-ja", "fun-asr", "nemotron"])

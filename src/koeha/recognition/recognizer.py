@@ -114,9 +114,11 @@ class Recognizer:
             port = listener.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
         names = list(QWEN_FILES)
+        threads = str(min(8, max(4, (os.cpu_count() or 4) // 2)))
         command = [str(root / "runtimes/llama/llama-server.exe"), "-m", str(folder / names[0]),
                    "--mmproj", str(folder / names[1]), "--host", "127.0.0.1", "--port", str(port),
-                   "-ngl", "99", "-c", "4096", "--parallel", "1", "--jinja", "--no-webui"]
+                   "-ngl", "99", "-c", "2048", "-fa", "on", "-b", "1024", "-ub", "1024",
+                   "-t", threads, "--parallel", "1", "--jinja", "--no-webui"]
         self.process = external_popen(command, stdout=self.log, stderr=self.log,
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         deadline = time.monotonic() + 180
@@ -169,7 +171,10 @@ class Recognizer:
 
     def decode(self, pcm, purpose="decode"):
         began = time.perf_counter()
-        text, usage = self._decode_server(pcm) if self.model.runtime == "llama" else self._decode_worker(pcm)
+        if self.model.runtime == "llama":
+            text, usage = self._decode_server(pcm, allow_silence=(purpose == "warmup"))
+        else:
+            text, usage = self._decode_worker(pcm)
         self._record(purpose, len(pcm) / 32000, time.perf_counter() - began, text, usage)
         return text
 
@@ -204,7 +209,9 @@ class Recognizer:
         answer = self._answer()
         return clean_music_hallucinations(answer["text"]), answer
 
-    def _decode_server(self, pcm):
+    def _decode_server(self, pcm, *, allow_silence=False):
+        if not allow_silence and (not pcm or not any(pcm)):
+            return "", {}
         # Qwen3 ASR can emit the scene description as speech, even on silence.
         messages = [{"role": "user", "content": [{"type": "input_audio", "input_audio": {
             "data": base64.b64encode(wav(pcm)).decode("ascii"), "format": "wav"}}]}]
@@ -212,7 +219,7 @@ class Recognizer:
         if self.language in names:
             messages.append({"role": "assistant", "content": f"language {names[self.language]}<asr_text>"})
         response = self.client.post(self.url + "/v1/chat/completions", json={
-            "messages": messages, "temperature": 0, "max_tokens": LLAMA_MAX_TOKENS, "cache_prompt": False})
+            "messages": messages, "temperature": 0, "max_tokens": LLAMA_MAX_TOKENS, "cache_prompt": True})
         response.raise_for_status()
         data = response.json()
         answer = data["choices"][0]["message"]["content"].strip()
