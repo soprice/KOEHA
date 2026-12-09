@@ -1,8 +1,9 @@
 """Inference-only process. Its environment deliberately contains no desktop dependencies."""
 import base64
 import contextlib
-import hashlib
+import ctypes
 import json
+import os
 import re
 import sys
 import time
@@ -30,15 +31,55 @@ _PROMPT_STRUCTURAL_RE = re.compile(
 )
 _PROMPT_LIST_SEPARATOR_RE = re.compile(r"[,、;|\r\n]+")
 WARMUP_TOKENS = 8
-PARAKEET_FILENAME = "parakeet-tdt_ctc-0.6b-ja.nemo"
-# LFS digest from the catalog's pinned Hugging Face revision.
-PARAKEET_SHA256 = "a2ed2aab9c82cce4e9b699dca669184d7525c7b5e1eb8c3f7b789421bc3637e8"
 MUSIC_NOTES = "♪♫♬♩🎵🎶"
 STAGE_MARKERS = {
     "[music]", "(music)", "[音楽]", "（音楽）", "[bgm]", "(bgm)",
     "[applause]", "(applause)", "[拍手]", "（拍手）", "[singing]", "(singing)",
     "[歌]", "（歌）", "[instrumental]", "(instrumental)",
 }
+# Substring hallucinations from scraped subtitle/ad datasets that never belong in live captions.
+HALLUCINATION_SUBSTRINGS = (
+    "สล็อตออนไลน์",
+    "เว็บพนัน",
+    "คาสิโนออนไลน์",
+    "บาคาร่า",
+    "แทงบอลออนไลน์",
+    "ฝากถอนไม่มีขั้นต่ำ",
+    "เครดิตฟรี",
+    "amara.org",
+    "subtitles by",
+    "translated by",
+    "字幕提供",
+    "翻訳協力",
+    "mbc 뉴스",
+)
+# Standalone subtitle/outro hallucinations dropped when they make up the whole utterance.
+HALLUCINATION_UTTERANCES = {
+    "ご視聴ありがとうございました",
+    "ご視聴ありがとうございます",
+    "ご視聴いただきありがとうございました",
+    "ご視聴いただきありがとうございます",
+    "最後までご視聴ありがとうございました",
+    "最後までご視聴いただきありがとうございました",
+    "お視聴ありがとうございました",
+    "チャンネル登録よろしくお願いします",
+    "チャンネル登録お願いします",
+    "チャンネル登録と高評価よろしくお願いします",
+    "チャンネル登録と高評価お願いします",
+    "次の動画でお会いしましょう",
+    "また次回の動画でお会いしましょう",
+    "thanks for watching",
+    "thank you for watching",
+    "please subscribe",
+    "like and subscribe",
+    "ขอบคุณที่รับชม",
+    "โปรดติดตามตอนต่อไป",
+    "อย่าลืมกดติดตาม",
+    "시청해주셔서 감사합니다",
+    "구독과 좋아요",
+}
+_STRAY_BRACKET_RE = re.compile(r"(?:】【|【】|\[\]|「」|『』|（）|\(\))+")
+_UTTERANCE_TRIM_CHARS = " .!?。！？…・、,~～♪♫♬♩🎵🎶()（）[]【】「」『』"
 # Digits never form a loop unit: "1000000" is a number, not a held note.
 REPEAT_LOOP_RE = re.compile(r"([^\d\n]{1,12}?)\1{4,}")
 # Token usage of the latest transcription; main() reports it with each answer for decode logging.
@@ -69,14 +110,45 @@ def record_usage(sequences, limit=None, blank=None):
         USAGE.pop("tokens", None)
 
 
+def _strip_stray_brackets(text: str) -> str:
+    cleaned = _STRAY_BRACKET_RE.sub("", text).strip()
+    if cleaned.startswith("】") and "【" not in cleaned:
+        cleaned = cleaned.lstrip("】").strip()
+    if cleaned.endswith("【") and "】" not in cleaned:
+        cleaned = cleaned.rstrip("【").strip()
+    return cleaned
+
+
 def clean_music_hallucinations(text: str) -> str:
-    """Filter non-speech music markers and collapse decoder repetition loops on held notes."""
-    cleaned = text.strip().strip(MUSIC_NOTES).strip()
+    """Filter non-speech music markers, known subtitle hallucinations, and held-note loops."""
+    cleaned = _strip_stray_brackets(text.strip().strip(MUSIC_NOTES).strip())
     if not cleaned or cleaned.casefold() in STAGE_MARKERS:
         return ""
-    if all(ch in MUSIC_NOTES or ch in ".…・-—~～!！?？()（）[]【】 " for ch in cleaned):
+    if all(ch in MUSIC_NOTES or ch in ".…・-—~～!！?？()（）[]【】「」『』 " for ch in cleaned):
+        return ""
+    normalized = unicodedata.normalize("NFKC", cleaned).casefold()
+    if any(marker in normalized for marker in HALLUCINATION_SUBSTRINGS):
+        return ""
+    utterance = " ".join(normalized.strip(_UTTERANCE_TRIM_CHARS).split())
+    if utterance in HALLUCINATION_UTTERANCES:
         return ""
     return REPEAT_LOOP_RE.sub(r"\1\1\1", cleaned)
+
+
+def _configure_cuda_torch(torch, device):
+    """Enable lossless CUDA fast paths (TF32 matmul + cuDNN autotuner) when running on NVIDIA GPUs."""
+    if device != "cuda":
+        return
+    backends = getattr(torch, "backends", None)
+    matmul = getattr(getattr(backends, "cuda", None), "matmul", None)
+    if matmul is not None and hasattr(matmul, "allow_tf32"):
+        matmul.allow_tf32 = True
+    cudnn = getattr(backends, "cudnn", None)
+    if cudnn is not None:
+        if hasattr(cudnn, "allow_tf32"):
+            cudnn.allow_tf32 = True
+        if hasattr(cudnn, "benchmark"):
+            cudnn.benchmark = True
 
 
 def load_whisper(folder, device):
@@ -379,34 +451,133 @@ def transcribe_whisper(model, processor, audio, language, device, prompt=None, c
         if echoes_prompt(cleaned, prompt_context):
             if not _is_rescuable_prompt_echo(cleaned, prompt_context):
                 return ""
-            # Re-decode with scores only for eligible prompt matches so normal speech pays
-            # no extra pass and USAGE stays strictly tied to the first-pass generated tokens.
+            # Re-decode with scores only for eligible prompt matches so normal speech pays no extra pass
+            # and USAGE stays strictly tied to the first-pass generated tokens.
             scored = model.generate(**generate_kwargs, return_dict_in_generate=True, output_scores=True)
             if not _scored_echo_is_confident(scored, model, processor):
                 return ""
     return cleaned
 
 
-def verified_parakeet_checkpoint(folder):
-    path = Path(folder) / PARAKEET_FILENAME
-    if path.is_file():
-        with path.open("rb") as file:
-            if hashlib.file_digest(file, "sha256").hexdigest() == PARAKEET_SHA256:
-                return path
-    raise RuntimeError("The Parakeet model file is missing or has changed. Download it again in Models.")
+COHERE_CRISP_GPU_ENV = {
+    "CRISPASR_COHERE_V2_GRAPH_CACHE": "1",
+    "CRISPASR_COHERE_V2_GQA_BROADCAST": "1",
+    "CRISPASR_COHERE_V2_FUSED_GLU": "1",
+    "CRISPASR_MEL_PROJECTION_PARALLEL": "1",
+}
+COHERE_CRISP_CPU_ENV = {
+    "CRISPASR_MEL_PROJECTION_PARALLEL": "1",
+}
 
 
-def load(model_id, folder, language, context, device):
+def apply_cohere_crispasr_env(*, use_gpu=True, env=None):
+    """Apply verified lossless CrispASR cohere_v2 performance flags without overriding explicit user env."""
+    target = os.environ if env is None else env
+    flags = COHERE_CRISP_GPU_ENV if use_gpu else COHERE_CRISP_CPU_ENV
+    for key, value in flags.items():
+        target.setdefault(key, value)
+    return target
+
+
+def _has_cohere_gguf(model_id, folder):
+    return model_id.startswith("cohere-transcribe-2") and next(Path(folder).glob("*.gguf"), None) is not None
+
+
+def _cuda_available_without_torch():
+    """Probe NVIDIA CUDA driver directly so GGUF workers avoid importing PyTorch."""
+    try:
+        lib = ctypes.WinDLL("nvcuda.dll") if os.name == "nt" else ctypes.CDLL("libcuda.so.1")
+        if lib.cuInit(0) != 0:
+            return False
+        count = ctypes.c_int(0)
+        return lib.cuDeviceGetCount(ctypes.byref(count)) == 0 and count.value > 0
+    except (OSError, AttributeError):
+        return False
+
+
+def load_cohere_crispasr(gguf_path, device):
+    use_gpu = device == "cuda"
+    apply_cohere_crispasr_env(use_gpu=use_gpu)
+    import crispasr
+
+    backend = crispasr.detect_backend_from_gguf(str(gguf_path)) or "cohere_v2"
+    return crispasr.Session(str(gguf_path), backend=backend, use_gpu=use_gpu, flash_attn=use_gpu)
+
+
+def transcribe_cohere_crispasr(session, audio, language):
+    import numpy as np
+
+    samples = np.asarray(audio, dtype=np.float32)
+    if samples.size == 0 or float(np.max(np.abs(samples))) < 1e-6:
+        record_usage([])
+        return ""
+    segments = session.transcribe(samples, sample_rate=16000, language=None if language == "auto" else language)
+    raw = "".join(seg.text for seg in segments)
+    tokens = [tok for seg in segments for tok in getattr(seg, "tokens", ())]
+    record_usage(tokens)
+    return clean_music_hallucinations(raw)
+
+
+def load_cohere_transcribe(folder, device):
+    import torch
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+    _configure_cuda_torch(torch, device)
+    processor = AutoProcessor.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
+    dtype = torch.bfloat16 if device == "cuda" else torch.float32
+    model = AutoModelForSpeechSeq2Seq.from_pretrained(
+        folder,
+        local_files_only=True,
+        trust_remote_code=False,
+        dtype=dtype,
+        attn_implementation="sdpa",
+    ).to(device).eval()
+    return model, processor
+
+
+def transcribe_cohere_transcribe(model, processor, audio, language, device,
+                                 transcript_mode="verbatim", max_new_tokens=128):
+    import numpy as np
+
+    samples = np.asarray(audio, dtype=np.float32)
+    if samples.size == 0 or float(np.max(np.abs(samples))) < 1e-6:
+        record_usage([], max_new_tokens)
+        return ""
+    inputs = processor.apply_transcription_request(
+        audio=samples,
+        language=None if language == "auto" else language,
+        transcript_mode=transcript_mode,
+    )
+    audio_chunk_index = inputs.pop("audio_chunk_index", None) if hasattr(inputs, "pop") else None
+    inputs = inputs.to(device, dtype=model.dtype)
+    generated = model.generate(
+        **inputs,
+        max_new_tokens=max_new_tokens,
+        num_beams=1,
+        do_sample=False,
+    )
+    prompt_len = inputs["input_ids"].shape[1] if "input_ids" in inputs else 0
+    answer = generated[:, prompt_len:] if prompt_len and getattr(generated, "ndim", 0) == 2 else generated
+    record_usage(answer, max_new_tokens)
+    decoded = processor.decode(generated, skip_special_tokens=True, audio_chunk_index=audio_chunk_index)
+    raw = decoded[0] if isinstance(decoded, list) else decoded
+    return clean_music_hallucinations(raw)
+
+
+def load(model_id, folder, language, context, device, transcript_mode="verbatim"):
     """Load a model and return transcribe(audio, limit=None) -> text."""
-    if model_id == "parakeet-ja":
-        checkpoint = verified_parakeet_checkpoint(folder)
-        from nemo.collections.asr.models import ASRModel
-        model = ASRModel.restore_from(str(checkpoint), map_location=device).eval()
+    if model_id.startswith("cohere-transcribe-2"):
+        gguf = next(Path(folder).glob("*.gguf"), None)
+        if gguf is not None:
+            session = load_cohere_crispasr(gguf, device)
+            def transcribe(audio, limit=None):
+                return transcribe_cohere_crispasr(session, audio, language)
+            return transcribe
+        model, processor = load_cohere_transcribe(folder, device)
         def transcribe(audio, limit=None):
-            result = model.transcribe([audio], batch_size=1, verbose=False)[0]
-            record_usage(getattr(result, "y_sequence", None))
-            raw = result.text if hasattr(result, "text") else str(result)
-            return clean_music_hallucinations(raw)
+            return transcribe_cohere_transcribe(
+                model, processor, audio, language, device, transcript_mode, limit or 128
+            )
         return transcribe
     if model_id.startswith("whisper-"):
         model, processor = load_whisper(folder, device)
@@ -416,45 +587,32 @@ def load(model_id, folder, language, context, device):
             return transcribe_whisper(model, processor, audio, language, device, prompt, prompt_context,
                                       limit or WHISPER_MAX_NEW_TOKENS)
         return transcribe
-    from transformers import AutoModelForRNNT, AutoModelForSpeechSeq2Seq, AutoProcessor
-    processor = AutoProcessor.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
-    model_class = AutoModelForRNNT if model_id == "nemotron" else AutoModelForSpeechSeq2Seq
-    model = model_class.from_pretrained(folder, local_files_only=True, trust_remote_code=False).to(device).eval()
-    if model_id == "fun-asr":
-        def transcribe(audio, limit=None):
-            inputs = processor.apply_transcription_request(audio=audio,
-                language=None if language == "auto" else language,
-                processor_kwargs={"return_tensors": "pt", "audio_kwargs": {"sampling_rate": 16000}})
-            inputs = inputs.to(device)
-            generated = model.generate(**inputs, max_new_tokens=limit or 512, do_sample=False)
-            answer = generated[:, inputs.input_ids.shape[1]:]
-            record_usage(answer, limit or 512)
-            raw = processor.batch_decode(answer, skip_special_tokens=True)[0]
-            return clean_music_hallucinations(raw)
-        return transcribe
-    locales = {"ja": "ja-JP", "en": "en-US", "th": "th-TH", "zh": "zh-CN", "ko": "ko-KR"}
-    def transcribe(audio, limit=None):
-        inputs = processor(audio, sampling_rate=16000, language=locales.get(language, "auto"),
-                           return_tensors="pt").to(device)
-        generated = model.generate(**inputs, return_dict_in_generate=True)
-        record_usage(generated.sequences, blank=getattr(model.config, "blank_token_id", None))
-        text = processor.decode(generated.sequences, skip_special_tokens=True)
-        raw = text[0] if isinstance(text, list) else text
-        return clean_music_hallucinations(raw)
-    return transcribe
+    raise ValueError(f"Unsupported recognition model: {model_id}")
 
 
 def main():
     import numpy as np
-    import torch
     model_id, folder, language = sys.argv[1:4]
     context = sys.argv[4] if len(sys.argv) > 4 else ""
-    torch.set_num_threads(4)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    transcribe = load(model_id, folder, language, context, device)
-    # One silent pass makes CUDA prepare its kernels now, so the first sentence is not delayed.
-    with torch.inference_mode():
-        transcribe(np.zeros(16000, dtype=np.float32), WARMUP_TOKENS)
+    transcript_mode = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else "verbatim"
+    if _has_cohere_gguf(model_id, folder):
+        device = "cuda" if _cuda_available_without_torch() else "cpu"
+        inference_ctx = contextlib.nullcontext
+    else:
+        import torch
+        torch.set_num_threads(4)
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        inference_ctx = torch.inference_mode
+    transcribe = load(model_id, folder, language, context, device, transcript_mode)
+    # One pass prepares CUDA kernels and cached graphs now, so the first sentence is not stalled.
+    # Cohere skips digital silence (< 1e-6), so warm it up with a faint non-zero tone.
+    warmup_audio = (
+        np.full(8000, 1e-3, dtype=np.float32)
+        if model_id.startswith("cohere-transcribe-2")
+        else np.zeros(16000, dtype=np.float32)
+    )
+    with inference_ctx():
+        transcribe(warmup_audio, WARMUP_TOKENS)
     send({"ready": True, "device": device})
     for line in sys.stdin:
         try:
@@ -462,8 +620,11 @@ def main():
             audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
             USAGE.clear()
             began = time.perf_counter()
-            with torch.inference_mode():
-                text = transcribe(audio)
+            if audio.size == 0 or float(np.max(np.abs(audio))) < 1e-6:
+                text = ""
+            else:
+                with inference_ctx():
+                    text = transcribe(audio)
             send({"text": text.strip(), "seconds": round(time.perf_counter() - began, 4), **USAGE})
         except Exception as error:
             send({"error": f"{type(error).__name__}: {error}"})

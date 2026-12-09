@@ -1,4 +1,3 @@
-import hashlib
 import json
 import queue
 import threading
@@ -12,20 +11,6 @@ from koeha.core.settings import Settings
 from koeha.models.catalog import by_id
 from koeha.recognition import worker
 from koeha.recognition.recognizer import CPU_NOTICE, LLAMA_MAX_TOKENS, Recognizer
-
-
-def test_parakeet_checks_the_pinned_file_before_loading(tmp_path, monkeypatch):
-    payload = b"test checkpoint"
-    monkeypatch.setattr(worker, "PARAKEET_SHA256", hashlib.sha256(payload).hexdigest())
-    (tmp_path / "other.nemo").write_bytes(payload)
-    with pytest.raises(RuntimeError, match="missing or has changed"):
-        worker.verified_parakeet_checkpoint(tmp_path)
-    expected = tmp_path / worker.PARAKEET_FILENAME
-    expected.write_bytes(payload)
-    assert worker.verified_parakeet_checkpoint(tmp_path) == expected
-    expected.write_bytes(b"modified checkpoint")
-    with pytest.raises(RuntimeError, match="missing or has changed"):
-        worker.verified_parakeet_checkpoint(tmp_path)
 
 
 class FakeWorker:
@@ -147,6 +132,14 @@ def test_qwen_asr_sends_audio_and_language_without_translation_scene_context(tmp
         assert scene not in json.dumps(payload)
 
 
+@pytest.mark.parametrize("removed_model", ["parakeet-ja", "fun-asr", "nemotron"])
+def test_removed_models_migrate_to_qwen3_asr_on_load(tmp_path, removed_model):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"model": removed_model}), encoding="utf-8")
+    loaded = Settings.load(path)
+    assert loaded.model == "qwen3-asr"
+
+
 def run_session(app, tmp_path, monkeypatch, device):
     class Decoder:
         def __init__(self, *_, **__):
@@ -212,3 +205,126 @@ def test_draft_toggle_during_recognizer_startup_applies_to_the_session(app, tmp_
 
     assert not controller.thread.is_alive()
     assert draft_states == [False]
+
+
+def test_cohere_transcribe_2_models_and_transcript_mode_settings():
+    full = by_id("cohere-transcribe-2")
+    nano = by_id("cohere-transcribe-2-nano")
+    assert full.repo == "cstr/cohere-transcribe-2.0-GGUF"
+    assert nano.repo == "cstr/cohere-transcribe-2.0-nano-GGUF"
+    assert "ja" in full.languages and "ja" in nano.languages
+
+    assert Settings().cohere_transcript_mode == "verbatim"
+    Settings(cohere_transcript_mode="clean").validate()
+    with pytest.raises(ValueError, match="Cohere transcript mode"):
+        Settings(cohere_transcript_mode="invalid").validate()
+
+
+def test_transcribe_cohere_crispasr_skips_silence_and_decodes_segments():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    calls = []
+
+    class FakeSession:
+        def transcribe(self, samples, sample_rate=16000, language=None):
+            calls.append((len(samples), sample_rate, language))
+            return [
+                SimpleNamespace(text="まだここで", tokens=[SimpleNamespace(text="まだ"), SimpleNamespace(text="ここで")]),
+                SimpleNamespace(text="歌ってる", tokens=[SimpleNamespace(text="歌ってる")]),
+            ]
+
+    worker.USAGE.clear()
+    assert worker.transcribe_cohere_crispasr(FakeSession(), np.zeros(16000, dtype=np.float32), "ja") == ""
+    assert calls == []
+    assert "tokens" not in worker.USAGE
+
+    tone = np.full(16000, 0.25, dtype=np.float32)
+    assert worker.transcribe_cohere_crispasr(FakeSession(), tone, "ja") == "まだここで歌ってる"
+    assert calls == [(16000, 16000, "ja")]
+    assert worker.USAGE["tokens"] == 3
+
+
+@pytest.mark.parametrize("model_id, gguf_name", [
+    ("cohere-transcribe-2", "cohere-transcribe-2-q8_0.gguf"),
+    ("cohere-transcribe-2-nano", "cohere-transcribe-2-nano-q8_0.gguf"),
+])
+def test_cohere_crispasr_env_applies_lossless_flags_without_overriding_user_env(tmp_path, monkeypatch, model_id, gguf_name):
+    env = {"CRISPASR_COHERE_V2_GRAPH_CACHE": "0"}
+    worker.apply_cohere_crispasr_env(use_gpu=True, env=env)
+    assert env["CRISPASR_COHERE_V2_GRAPH_CACHE"] == "0"
+    assert env["CRISPASR_COHERE_V2_GQA_BROADCAST"] == "1"
+    assert env["CRISPASR_COHERE_V2_FUSED_GLU"] == "1"
+    assert env["CRISPASR_MEL_PROJECTION_PARALLEL"] == "1"
+
+    cpu_env = {}
+    worker.apply_cohere_crispasr_env(use_gpu=False, env=cpu_env)
+    assert cpu_env == {"CRISPASR_MEL_PROJECTION_PARALLEL": "1"}
+
+    # Recognizer passes the lossless flags in subprocess env when launching a Cohere GGUF worker.
+    gguf_dir = tmp_path / "models" / model_id
+    gguf_dir.mkdir(parents=True)
+    (gguf_dir / gguf_name).write_bytes(b"GGUF")
+    captured_kwargs = {}
+    fake = FakeWorker({"ready": True, "device": "cuda"}, [])
+
+    def fake_popen(cmd, **kwargs):
+        captured_kwargs.update(kwargs)
+        return fake
+
+    monkeypatch.setattr("koeha.recognition.recognizer.is_ready", lambda *_: True)
+    monkeypatch.setattr("koeha.recognition.recognizer.cohere_worker_python", lambda: tmp_path / "python.exe")
+    monkeypatch.setattr("koeha.recognition.recognizer.external_popen", fake_popen)
+    decoder = Recognizer(tmp_path, by_id(model_id), "ja")
+    try:
+        assert "env" in captured_kwargs
+        for key, value in worker.COHERE_CRISP_GPU_ENV.items():
+            assert captured_kwargs["env"].get(key) == value
+    finally:
+        decoder.close()
+        fake.lines.put(None)
+
+
+def test_transcribe_cohere_transcribe_uses_greedy_decoding_and_skips_silence():
+    import numpy as np
+
+    calls = []
+
+    class Inputs(dict):
+        def to(self, device, dtype=None):
+            calls.append(("to", device, dtype))
+            return self
+
+    class Processor:
+        def apply_transcription_request(self, audio, language, transcript_mode):
+            calls.append(("apply", len(audio), language, transcript_mode))
+            return Inputs(input_ids=np.zeros((1, 6), dtype=np.int64), audio_chunk_index=[(0, 0)])
+
+        def decode(self, generated, skip_special_tokens=True, audio_chunk_index=None):
+            calls.append(("decode", skip_special_tokens, audio_chunk_index))
+            return ["まだここで歌ってる"]
+
+    class Model:
+        dtype = "bfloat16"
+
+        def generate(self, **kwargs):
+            calls.append(("generate", kwargs["do_sample"], "return_alignment_logits" in kwargs))
+            return np.zeros((1, 12), dtype=np.int64)
+
+    # Pure silence returns "" immediately without calling the model.
+    assert worker.transcribe_cohere_transcribe(Model(), Processor(), np.zeros(16000, dtype=np.float32), "ja", "cuda") == ""
+    assert calls == []
+
+    # Active audio uses apply_transcription_request, greedy decoding, and decode without alignment.
+    tone = np.full(16000, 0.25, dtype=np.float32)
+    text = worker.transcribe_cohere_transcribe(
+        Model(), Processor(), tone, "ja", "cuda", transcript_mode="verbatim"
+    )
+    assert text == "まだここで歌ってる"
+    assert calls == [
+        ("apply", 16000, "ja", "verbatim"),
+        ("to", "cuda", "bfloat16"),
+        ("generate", False, False),
+        ("decode", True, [(0, 0)]),
+    ]
