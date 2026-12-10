@@ -27,20 +27,22 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/live.png" alt="KOEHA Live workspace showing audio setup, translation style, and sample captions in Japanese and English" width="1100">
+  <img src="docs/images/live.png" alt="KOEHA Obsidian Linear Live workspace showing pipeline ribbon, VRAM telemetry, and live captions in Japanese and English" width="1100">
 </p>
 
 ## Features
 
 | | What you can do |
 | :--- | :--- |
-| **Live transcription** | Capture system playback, a running desktop application, or a microphone and recognize speech locally. |
+| **Obsidian Linear workspace** | Responsive dark studio with collapsible slim rail (`Ctrl+B`), single-line **Pipeline Ribbon** + collapsible **Configure** drawer, live **GPU VRAM telemetry** popover, and **`Ctrl+K` Command Palette**. |
+| **Live transcription** | Capture system playback, a running desktop application, or a microphone and recognize speech locally across **22 spoken languages** (plus auto-detect). |
 | **Two delivery modes** | See revisable text in Live Preview or output completed segments in Finalized Chunks. |
 | **Music/Vocal separation** | Opt-in singing mode isolates vocals with Kim Vocal 2 (shared PyTorch CUDA FP16 with ONNX DirectML/CPU fallback). |
-| **Built-in & API translation** | Translate locally out of the box with built-in Gemma 4 E4B or E2B (`llama.cpp` CUDA/Vulkan, thinking off, VRAM freed on Stop), or save profiles for LM Studio, Ollama, and OpenAI-compatible APIs. |
+| **Built-in & API translation** | Translate into **23 target languages** locally out of the box with built-in Gemma 4 E4B or E2B (`llama.cpp` CUDA/Vulkan, thinking off, VRAM freed on Stop), or save profiles for LM Studio, Ollama, and OpenAI-compatible APIs. |
+| **Scalable Prompt Library** | Manage dozens of custom translation styles in a searchable Master-Detail library with **★ Pinned** favorites, duplicate, scene context, glossary, and a live **Quick Prompt Picker** right on the Pipeline Ribbon. |
 | **FloaSub floating subtitles** | Show finalized subtitles and live drafts in Smart Dual, or select an ordered or instant single-slot flow. Customize the appearance of the movable overlay. |
-| **Sessions & exports** | Keep local transcript history and export TXT, JSON, SRT, or VTT. |
-| **English & Thai** | Choose either interface language and switch between Side by side, Stacked, and Original only transcript layouts. |
+| **Master-Detail Sessions** | Search local transcript history, read bilingual captions side by side, and export TXT, JSON, SRT, or VTT in one click. |
+| **4 transcript layouts & EN/TH UI** | Switch between **Side by side**, **Stacked**, **Original only**, and **Focus Stage** (prominent live line + dimmed history), in English or Thai. |
 
 Speech recognition runs on your computer after model setup. Translation is optional:
 the default **Built-in Local (KOEHA)** profile keeps translation 100% local via a managed
@@ -79,8 +81,9 @@ uv sync --locked
 uv run koeha
 ```
 
-You can also double-click **[Start-KOEHA.bat](Start-KOEHA.bat)** to install the
-application dependencies and launch the studio.
+You can also double-click **[Start-KOEHA.bat](Start-KOEHA.bat)** to launch the studio
+immediately without leaving a console window open (dependencies sync automatically on
+first run; pass `--sync` to force `uv sync --locked` or `--console` to view logs).
 
 ### Download a model
 
@@ -95,20 +98,23 @@ selector.
 
 ### Start a session
 
-1. In **Live**, choose a capture source and spoken language. With **Application audio**,
-   choose a running desktop app in **Input** and use **Refresh apps** after opening new apps.
+1. In **Live**, click **Configure** (or any chip on the **Pipeline Ribbon**) to choose a capture source and spoken language (22 languages + Auto detect). With **Application audio**,
+   choose a running desktop app in **Audio Input** and use **Refresh apps** after opening new apps.
    This captures audio from the app and its child processes, including audio from browser
    tabs in that process tree. When Edge reports playing or paused media to Windows Media
    Controls, its title appears next to **Microsoft Edge** in the picker. Application audio
    requires Windows build 20348 or later.
 2. Select **Live Preview** or **Finalized Chunks**. Adjust timing under **Settings → Recognition**.
-3. To translate, choose a target language in **Live → Setup**. Fresh installs default to
+3. To translate, choose one of the **23 target languages** in **Live → Configure → Translation**. Fresh installs default to
    **Built-in Local (KOEHA)** (Gemma 4 E4B, or switch to Gemma 4 E2B for 6 GB GPUs); or
    create external profiles in **Settings → Translation API** and click **Load models**.
-   Choose a translation style below Setup.
-4. Click **Start Live**. Use **Floating captions** to open the overlay and **Sessions** to view saved transcripts.
+   Click the AI/style chip on the Pipeline Ribbon (or **Quick pick**) to search and switch translation styles instantly.
+4. Click **Start Live**. Switch transcript layouts (**Side by side**, **Stacked**, **Original only**, or **Focus Stage**), use **Floating captions** to open the overlay, and browse **Sessions** to search and export saved transcripts.
 
-Press `Ctrl+Enter` to start or stop live transcription and `Ctrl+B` to toggle the sidebar.
+Keyboard shortcuts:
+- `Ctrl+Enter` — Start or stop live transcription
+- `Ctrl+K` — Open the **Command Palette** (start/stop, switch Speech ↔ Music/Vocal, toggle overlay, jump pages, or switch any prompt style)
+- `Ctrl+B` — Collapse or expand the navigation rail
 
 ### Recognition profiles and continuous playback
 
@@ -192,12 +198,9 @@ translation also requires a chat-capable model.
 
 ## Translation prompt profiles
 
-Use **Translation style** below the Live setup panels to select a prompt profile.
-Click **Edit prompts**, or open **Settings → Translation prompts**, to create, rename,
-edit, delete and save prompt profiles. Each profile has its own system prompt, scene
-context and glossary. **New profile** copies all three fields from the selected profile.
-Default, Natural dialogue, Faithful translation and Concise subtitles
-are provided and can be edited like any other profile.
+Click the AI/style chip on the Live **Pipeline Ribbon** (or **Quick pick** inside **Configure**) to open the searchable **Quick Prompt Picker**—pinned favorites (`★`) appear first so switching among dozens of custom profiles stays effortless during a live stream.
+
+Click **Manage**, or open **Settings → Translation prompts**, to open the **Master-Detail Prompt Library**: search profiles by name/context/glossary, pin favorites (`★`), create, **Duplicate**, rename, edit, delete, and save profiles. Five built-in styles (**Default**, **Natural dialogue**, **Faithful translation**, **Concise subtitles**, and **Karaoke & lyrics**) are included and editable like any other profile. Click `{source_language}` or `{target_language}` variable chips to insert placeholders directly at the cursor.
 
 Prompt profiles are saved independently from connection profiles. **Save translation
 prompts** saves the profiles and active selection. Unsaved edits are retained when
@@ -277,26 +280,38 @@ real-model checks, and the limits of that validation.
 
 ## Screenshots
 
-<details>
-<summary><strong>Explore the Thai interface, Models, Translation prompts, and caption styling</strong></summary>
+<details open>
+<summary><strong>Explore Focus Stage, Command Palette, Models, Prompt Library, Sessions, Overlay Studio, and Thai UI</strong></summary>
 
-### Thai interface
+### Focus Stage (Music / Vocal & Live Lyrics)
 
-![KOEHA Live workspace in Thai showing sample captions in Japanese and Thai](docs/images/live-th.png)
+![KOEHA Focus Stage view highlighting the active live caption with dimmed history](docs/images/live-focus-stage.png)
+
+### Command Palette (`Ctrl+K`)
+
+![KOEHA Ctrl+K Command Palette for quick actions and prompt switching](docs/images/command-palette.png)
 
 ### Model manager
 
-![KOEHA Models page listing all six local recognition models and their download buttons](docs/images/models.png)
+![KOEHA Models page listing all five local recognition models and two built-in Gemma 4 translation models](docs/images/models.png)
 
-### Translation style
+### Master-Detail Prompt Library
 
-![KOEHA Translation prompts with the Concise subtitles profile selected](docs/images/system-prompts.png)
+![KOEHA Translation prompts Master-Detail library with search, pinned favorites, variable chips, and glossary](docs/images/system-prompts.png)
 
-### Caption appearance
+### Master-Detail Sessions
 
-![KOEHA caption style inspector with separate text colors, outlines, and a live preview](docs/images/overlay-studio.png)
+![KOEHA Sessions page with search, bilingual transcript reader, and one-click export](docs/images/sessions.png)
 
-![KOEHA caption appearance controls in Thai](docs/images/overlay-studio-th.png)
+### Caption appearance (Overlay Studio)
+
+![KOEHA Overlay Studio with live preview canvas and appearance controls](docs/images/overlay-studio.png)
+
+### Thai interface
+
+![KOEHA Live workspace in Thai with Configure drawer open and sample captions in Japanese and Thai](docs/images/live-th.png)
+
+![KOEHA Overlay Studio controls in Thai](docs/images/overlay-studio-th.png)
 
 </details>
 
