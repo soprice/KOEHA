@@ -1,11 +1,13 @@
 """The Settings page: categorized preferences and the Save action."""
 from dataclasses import replace
 
-from PySide6.QtCore import QLocale
+from PySide6.QtCore import QLocale, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
+    QHBoxLayout,
 )
 
 from koeha.audio.segmentation import PHRASE_CAP_SECONDS
@@ -19,6 +21,34 @@ from koeha.translation.prompt_profiles_panel import PromptProfiles
 from koeha.ui.components import button, card, choices, label
 
 
+def _polish_badge(badge, text, object_name):
+    badge.setText(tr(text))
+    if badge.objectName() != object_name:
+        badge.setObjectName(object_name)
+        badge.style().unpolish(badge)
+        badge.style().polish(badge)
+        badge.update()
+
+
+def _category_card(title, badge=None):
+    panel, content = card()
+    content.setContentsMargins(18, 16, 18, 16)
+    content.setSpacing(12)
+    header = QHBoxLayout()
+    header.setContentsMargins(0, 0, 0, 0)
+    header.addWidget(label(title, "panelTitle"), 1)
+    if badge is not None:
+        badge.setWordWrap(False)
+        header.addWidget(badge)
+    content.addLayout(header)
+    divider = QFrame()
+    divider.setFrameShape(QFrame.Shape.HLine)
+    divider.setFixedHeight(1)
+    divider.setStyleSheet("background: #1E222B; border: 0;")
+    content.addWidget(divider)
+    return panel, content
+
+
 class SettingsPage:
     """MainWindow mixin. The Settings page: categorized preferences and the Save action.
 
@@ -30,16 +60,22 @@ class SettingsPage:
         settings = self.controller.settings
         self.settings_sections = SettingsSections()
         layout.addWidget(self.settings_sections, 1)
-        panel, content = card()
+
+        self.language_badge = label("Restart on change", "badgeMuted")
+        panel, content = _category_card("General", self.language_badge)
         form = QFormLayout()
+        form.setSpacing(10)
         self.ui_language = choices([("English", "en"), ("ไทย", "th")], settings.ui_language)
         form.addRow(tr("Interface language"), self.ui_language)
         content.addLayout(form)
         content.addWidget(label("Restart KOEHA to apply the interface language.", "muted"))
         content.addStretch()
         self.settings_sections.add_section("General", panel)
-        panel, content = card()
+
+        self.vad_badge = label("Speech VAD", "badgeReady")
+        panel, content = _category_card("Recognition", self.vad_badge)
         form = QFormLayout()
+        form.setSpacing(10)
         self.chunk_size = self.number(1, 30, settings.chunk_seconds)
         self.pause_size = self.number(.2, 3, settings.pause_seconds)
         self.preview_size = self.number(.4, 5, settings.preview_seconds)
@@ -63,7 +99,9 @@ class SettingsPage:
         content.addWidget(self.vad_setup_button)
         content.addStretch()
         self.settings_sections.add_section("Recognition", panel)
-        panel, content = card()
+
+        self.translation_api_badge = label("Local + External", "badgeAccent")
+        panel, content = _category_card("Translation API", self.translation_api_badge)
         self.connections = TranslationConnections(settings, root=self.controller.root)
         self.connections.saveRequested.connect(self.save_connection_profiles)
         self.connections.profilesChanged.connect(self.refresh_connection_profiles)
@@ -80,24 +118,45 @@ class SettingsPage:
         content.addWidget(label("Speech stays on this computer. Translation text is sent to your selected API when enabled.", "muted"))
         content.addStretch()
         self.settings_sections.add_section("Translation API", panel)
+
         self.prompt_profiles = PromptProfiles(settings)
         self.prompt_profiles.profilesChanged.connect(self.refresh_prompt_profiles)
         self.prompt_profiles.profileSelected.connect(self.apply_live_translation_style)
         self.prompt_profiles.saveRequested.connect(self.save_prompt_profiles)
         self.settings_sections.add_section("Translation prompts", self.prompt_profiles, footer=self.prompt_profiles.footer)
         self.refresh_prompt_profiles()
-        panel, content = card()
+
+        self.sessions_save_badge = label(
+            "Auto-save ON" if settings.save_history else "Auto-save OFF",
+            "badgeReady" if settings.save_history else "badgeMuted",
+        )
+        panel, content = _category_card("Sessions", self.sessions_save_badge)
         self.save_history = QCheckBox(tr("Save finalized captions in Sessions"))
         self.save_history.setChecked(settings.save_history)
+        self.save_history.toggled.connect(
+            lambda checked: _polish_badge(
+                self.sessions_save_badge,
+                "Auto-save ON" if checked else "Auto-save OFF",
+                "badgeReady" if checked else "badgeMuted",
+            )
+        )
         content.addWidget(self.save_history)
+        content.addWidget(label("Finalized transcripts are stored locally and can be exported from Sessions.", "muted"))
         content.addStretch()
         self.settings_sections.add_section("Sessions", panel)
+
         self.engines_panel = EnginesPanel(self.controller)
         self.settings_sections.add_section("Engines & Frameworks", self.engines_panel)
         self.hardware_panel = HardwarePanel(self.controller.root)
         self.settings_sections.add_section("Hardware", self.hardware_panel)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.addStretch(1)
         self.settings_save_button = button("Save settings", self.save_settings, "primary")
-        layout.addWidget(self.settings_save_button)
+        self.settings_save_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        footer.addWidget(self.settings_save_button)
+        layout.addLayout(footer)
         self.settings_sections.pages.currentChanged.connect(lambda index: self.settings_save_button.setVisible(
             self.settings_sections.titles[index] not in {"Translation prompts", "Engines & Frameworks", "Hardware"}))
         return page
@@ -106,6 +165,12 @@ class SettingsPage:
         speech = self.vad_profile.currentData() == SPEECH_VAD
         self.threshold.setEnabled(speech)
         self.speech_confidence.setEnabled(speech)
+        if hasattr(self, "vad_badge"):
+            _polish_badge(
+                self.vad_badge,
+                "Speech VAD" if speech else "Music / Vocal VAD",
+                "badgeReady" if speech else "badgeAccent",
+            )
 
     def number(self, minimum, maximum, value, decimals=2):
         widget = QDoubleSpinBox()

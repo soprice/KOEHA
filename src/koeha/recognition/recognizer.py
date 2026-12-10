@@ -13,6 +13,7 @@ from pathlib import Path
 
 import httpx
 
+from koeha.core.languages import LANGUAGE_NAMES
 from koeha.core.runtime_tools import external_popen
 from koeha.core.settings import MUSIC_VOCAL_VAD
 from koeha.models.catalog import QWEN_FILES, cohere_worker_python, is_ready, runtime_lock, worker_python
@@ -250,9 +251,8 @@ class Recognizer:
         # Qwen3 ASR can emit the scene description as speech, even on silence.
         messages = [{"role": "user", "content": [{"type": "input_audio", "input_audio": {
             "data": base64.b64encode(wav(pcm)).decode("ascii"), "format": "wav"}}]}]
-        names = {"ja": "Japanese", "en": "English", "th": "Thai", "zh": "Chinese", "ko": "Korean"}
-        if self.language in names:
-            messages.append({"role": "assistant", "content": f"language {names[self.language]}<asr_text>"})
+        if self.language != "auto" and self.language in LANGUAGE_NAMES:
+            messages.append({"role": "assistant", "content": f"language {LANGUAGE_NAMES[self.language]}<asr_text>"})
         response = self.client.post(self.url + "/v1/chat/completions", json={
             "messages": messages, "temperature": 0, "max_tokens": LLAMA_MAX_TOKENS, "cache_prompt": True})
         response.raise_for_status()

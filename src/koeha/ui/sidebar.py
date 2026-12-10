@@ -1,4 +1,4 @@
-"""Collapsible navigation rail.
+"""Collapsible Obsidian Linear navigation rail.
 
 Expanded it shows icon + label; collapsed it keeps icons only (labels move to tooltips) so the
 workspace gets the width. A pointer click animates the width with a strong ease-out; the keyboard
@@ -14,11 +14,11 @@ from koeha.core.i18n import tr
 from koeha.ui import motion
 from koeha.ui.icons import icon
 
-EXPANDED = 144
-COLLAPSED = 48
-LABEL_SWITCH = 138  # reveal labels only when the narrower rail has room for them
+EXPANDED = 164
+COLLAPSED = 54
+LABEL_SWITCH = 148  # reveal labels only when the narrower rail has room for them
 GUTTER = 6
-LOGO_SIZE = 22
+LOGO_SIZE = 24
 
 
 class Sidebar(QFrame):
@@ -32,12 +32,12 @@ class Sidebar(QFrame):
         self.items = [*items, *bottom_items]
         self.animation = None
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(GUTTER, 10, GUTTER, 8)
-        layout.setSpacing(2)
+        layout.setContentsMargins(GUTTER, 10, GUTTER, 10)
+        layout.setSpacing(3)
 
         # Expanded: [logo  KOEHA  ⟨collapse⟩]. Collapsed: the logo, with the expand button beneath it.
         self.header = QHBoxLayout()
-        self.header.setSpacing(4)
+        self.header.setSpacing(6)
         self.mark = QLabel()
         self.mark.setPixmap(QIcon(str(Path(__file__).parent / "assets/koeha.svg")).pixmap(LOGO_SIZE, LOGO_SIZE))
         self.mark.setFixedSize(LOGO_SIZE, LOGO_SIZE)
@@ -47,8 +47,8 @@ class Sidebar(QFrame):
         brand = QVBoxLayout(self.brand)
         brand.setContentsMargins(0, 0, 0, 0)
         brand.setSpacing(0)
-        name = QLabel("<b>KOEHA</b>")
-        name.setStyleSheet("font-size:15px;")
+        name = QLabel("KOEHA")
+        name.setStyleSheet("font-size:14px; font-weight:700; letter-spacing:0.8px; color:#ECEEF2;")
         brand.addWidget(name)
         self.toggle = self._toggle_button()
         self.expand = self._toggle_button()
@@ -56,7 +56,7 @@ class Sidebar(QFrame):
         self.header.addWidget(self.brand, 1)
         self.header.addWidget(self.toggle)
         layout.addLayout(self.header)
-        layout.addSpacing(2)
+        layout.addSpacing(4)
         layout.addWidget(self.expand, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addSpacing(6)
 
@@ -67,7 +67,7 @@ class Sidebar(QFrame):
             nav = QPushButton()
             nav.setObjectName("nav")
             nav.setCheckable(True)
-            nav.setIcon(icon(icon_name, "#b4c2d3"))
+            nav.setIcon(icon(icon_name, "#8E9BAE"))
             nav.setIconSize(QSize(18, 18))
             nav.setFixedHeight(36)
             nav.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -84,15 +84,17 @@ class Sidebar(QFrame):
     def _toggle_button(self):
         toggle = QPushButton()
         toggle.setObjectName("ghost")
-        toggle.setFixedSize(24, 24)
+        toggle.setFixedSize(26, 26)
         toggle.setIconSize(QSize(16, 16))
         toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         toggle.clicked.connect(lambda: self.set_collapsed(not self.collapsed, animate=True))
         return toggle
 
     def select(self, index):
-        for i, nav in enumerate(self.buttons):
-            nav.setChecked(i == index)
+        for i, (nav, (_, icon_name)) in enumerate(zip(self.buttons, self.items)):
+            checked = i == index
+            nav.setChecked(checked)
+            nav.setIcon(icon(icon_name, "#34D399" if checked else "#8E9BAE"))
 
     def set_collapsed(self, collapsed, animate=False):
         if collapsed == self.collapsed and self.animation is None:
@@ -117,10 +119,12 @@ class Sidebar(QFrame):
                 animation.setEasingCurve(QEasingCurve.Type.OutQuint)
                 group.addAnimation(animation)
             group.animationAt(0).valueChanged.connect(lambda width: self._apply_labels(width >= LABEL_SWITCH))
+
             def finished():
                 self.setFixedWidth(target)
                 self._apply_labels(not collapsed)
                 self.animation = None
+
             group.finished.connect(finished)
             self.animation = group
             group.start()
@@ -137,7 +141,7 @@ class Sidebar(QFrame):
         self.header.setContentsMargins(0 if expanded else logo_inset, 0, 0, 0)
         for toggle, name, tip in [(self.toggle, "panel_collapse", tr("Collapse sidebar")),
                                   (self.expand, "panel_expand", tr("Expand sidebar"))]:
-            toggle.setIcon(icon(name, "#b4c2d3"))
+            toggle.setIcon(icon(name, "#A9B4C4"))
             toggle.setToolTip(f"{tip}  (Ctrl+B)")
             toggle.setAccessibleName(tip)
         for nav, (title, _) in zip(self.buttons, self.items):

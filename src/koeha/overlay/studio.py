@@ -48,6 +48,7 @@ class OverlayStudio(QWidget):
         self.presets = {}
         self.category_buttons = []
         self._showing_sample = True
+        self._available_width = None
 
         self.row = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
         self.row.setContentsMargins(0, 0, 0, 0)
@@ -66,13 +67,21 @@ class OverlayStudio(QWidget):
         canvas = QFrame()
         canvas.setObjectName("card")
         content = QVBoxLayout(canvas)
-        content.setContentsMargins(1, 12, 1, 10)
+        content.setContentsMargins(14, 14, 14, 14)
+        content.setSpacing(10)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
         title = QLabel(tr("PREVIEW CANVAS"))
         title.setObjectName("section")
-        title.setContentsMargins(15, 0, 15, 4)
-        content.addWidget(title)
+        header.addWidget(title, 1)
+        preview_badge = QLabel(tr("Live preview"))
+        preview_badge.setObjectName("badgeAccent")
+        header.addWidget(preview_badge)
+        content.addLayout(header)
+
         self.scene = OverlayScene()
-        self.scene.setMinimumHeight(400)
+        self.scene.setMinimumHeight(420)
         scene = QVBoxLayout(self.scene)
         scene.setContentsMargins(22, 20, 22, 20)
         scene.addStretch(2)
@@ -82,7 +91,6 @@ class OverlayStudio(QWidget):
         content.addWidget(self.scene, 1)
         hint = QLabel(tr("Preview matches the floating captions."))
         hint.setObjectName("muted")
-        hint.setContentsMargins(15, 0, 15, 0)
         hint.setWordWrap(True)
         content.addWidget(hint)
         return canvas
@@ -95,7 +103,7 @@ class OverlayStudio(QWidget):
         self.inspector.setMaximumWidth(385)
         shell = QVBoxLayout(self.inspector)
         shell.setContentsMargins(14, 14, 14, 14)
-        shell.setSpacing(10)
+        shell.setSpacing(12)
 
         # Segmented category tabs so controls stay grouped instead of one crowded column.
         tabs = QHBoxLayout()
@@ -106,10 +114,12 @@ class OverlayStudio(QWidget):
             ("Typography", self._build_typography_tab),
         ]
         self.category_pages = QStackedWidget()
+        self.category_pages.setMinimumWidth(0)
         for index, (title, builder) in enumerate(categories):
             btn = QPushButton(tr(title))
             btn.setObjectName("segment")
             btn.setProperty("position", ["first", "middle", "last"][index])
+            btn.setMinimumWidth(0)
             btn.setCheckable(True)
             btn.setAutoExclusive(True)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -121,6 +131,8 @@ class OverlayStudio(QWidget):
         shell.addWidget(self.category_pages, 1)
 
         reset = QPushButton(tr("Reset appearance"))
+        reset.setObjectName("chipBtn")
+        reset.setCursor(Qt.CursorShape.PointingHandCursor)
         reset.clicked.connect(self.reset)
         shell.addWidget(reset)
         self.save_status = QLabel(tr("Changes are saved automatically."))
@@ -133,6 +145,7 @@ class OverlayStudio(QWidget):
     @staticmethod
     def _scroll_tab(widget):
         area = QScrollArea()
+        area.setFrameShape(QFrame.Shape.NoFrame)
         area.setWidgetResizable(True)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         area.setWidget(widget)
@@ -141,8 +154,8 @@ class OverlayStudio(QWidget):
     @staticmethod
     def _group_card(parent_layout, title):
         box, box_layout = card("inputCard")
-        box_layout.setContentsMargins(12, 10, 12, 10)
-        box_layout.setSpacing(8)
+        box_layout.setContentsMargins(14, 12, 14, 12)
+        box_layout.setSpacing(9)
         header = QLabel(tr(title))
         header.setObjectName("section")
         box_layout.addWidget(header)
@@ -153,7 +166,7 @@ class OverlayStudio(QWidget):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(2, 4, 6, 4)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
 
         flow = self._group_card(layout, "Subtitle flow")
         self.timing = choices([
@@ -205,7 +218,7 @@ class OverlayStudio(QWidget):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(2, 4, 6, 4)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
 
         presets_card = self._group_card(layout, "Style presets")
         grid = QGridLayout()
@@ -217,7 +230,8 @@ class OverlayStudio(QWidget):
         ]):
             item = QPushButton(tr(name))
             item.setCheckable(True)
-            item.setMinimumHeight(40)
+            item.setMinimumHeight(42)
+            item.setCursor(Qt.CursorShape.PointingHandCursor)
             item.clicked.connect(lambda checked=False, p=preset: self.apply_preset(p))
             self.presets[preset] = item
             grid.addWidget(item, index // 2, index % 2)
@@ -242,7 +256,7 @@ class OverlayStudio(QWidget):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(2, 4, 6, 4)
-        layout.setSpacing(10)
+        layout.setSpacing(12)
 
         typo = self._group_card(layout, "Typography & colors")
         self.font_box = QFontComboBox()
@@ -418,9 +432,15 @@ class OverlayStudio(QWidget):
         self._update_preview_geometry()
 
     def _update_preview_geometry(self):
-        available = max(260, self.scene.width() - 44) if self.scene.width() > 60 else 560
-        max_w = max(260, min(self.settings.overlay_max_width, available))
-        target = self.preview.content_width(max_w, min_width=240) if self.settings.overlay_fit_width else max_w
+        scene_avail = self.scene.width() - 44 if self.scene.width() > 60 else 320
+        if self._available_width is not None:
+            stacked = self._available_width < 920
+            cap = self._available_width - (120 if stacked else 540)
+            available = max(220, min(scene_avail, cap))
+        else:
+            available = max(240, scene_avail)
+        max_w = max(220, min(self.settings.overlay_max_width, available))
+        target = self.preview.content_width(max_w, min_width=200) if self.settings.overlay_fit_width else max_w
         self.preview.setFixedWidth(target)
 
     def edit(self, key, value):
@@ -456,9 +476,15 @@ class OverlayStudio(QWidget):
         self.preview.set_view(view)
         self._update_preview_geometry()
 
-    def resizeEvent(self, event):
-        stacked = self.width() < 780
+    def apply_responsive_width(self, available_width: int):
+        self._available_width = max(280, int(available_width))
+        stacked = self._available_width < 920
         self.row.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
+        self.inspector.setMinimumWidth(0 if stacked else 320)
         self.inspector.setMaximumWidth(16777215 if stacked else 385)
         self._update_preview_geometry()
+
+    def resizeEvent(self, event):
+        target = self._available_width if self._available_width is not None else self.width()
+        self.apply_responsive_width(target)
         super().resizeEvent(event)

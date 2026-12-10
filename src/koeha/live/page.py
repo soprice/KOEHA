@@ -1,4 +1,4 @@
-"""The Live page: setup controls, session state, level meter and transcript view."""
+"""The Live page: pipeline ribbon, configure drawer, level meter and transcript view."""
 import html
 import os
 import threading
@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -25,15 +26,17 @@ from koeha.audio.capture import devices
 from koeha.audio.media_sessions import edge_media_title
 from koeha.audio.segmentation import StableText
 from koeha.core.i18n import tr
+from koeha.core.languages import SPOKEN_LANGUAGE_CHOICES, TARGET_LANGUAGE_CHOICES
 from koeha.core.settings import MUSIC_VOCAL_VAD, SPEECH_VAD
+from koeha.live.prompt_picker import QuickPromptPicker
 from koeha.models.catalog import MODELS, by_id, is_ready
 from koeha.translation.connection_profiles import HTTP_WARNING, uses_remote_http
 from koeha.ui.components import (
+    ElidedChipButton,
     ElidedLabel,
     button,
     card,
     choices,
-    empty_html,
     format_clock,
     label,
 )
@@ -46,11 +49,36 @@ BUSY_PHASES = {"LOADING", "STOPPING", "WORKING"}
 TIMED_PHASES = BUSY_PHASES | {"LIVE"}
 
 
-PHASE_COLORS = {"READY": "#9aabc0", "LIVE": "#ff7a7a", "LOADING": "#f2c46d",
-                "STOPPING": "#f2c46d", "WORKING": "#f2c46d"}
+PHASE_COLORS = {
+    "READY": "#768396",
+    "LIVE": "#fb7185",
+    "LOADING": "#fbbf24",
+    "STOPPING": "#fbbf24",
+    "WORKING": "#fbbf24",
+}
 VAD_PROFILE_HELP = (
     "Start with Speech for dialogue. Music/Vocal can recover masked voices and may caption instruments."
 )
+
+
+def _clip(text: str, limit: int = 18) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _obsidian_empty_html(title: str, hint: str = "") -> str:
+    return (
+        "<div style='margin-top:52px;' align='center'>"
+        f"<div style='font-size:16px;font-weight:600;color:#ECEEF2;'>{html.escape(tr(title))}</div>"
+        + (
+            f"<div style='font-size:13px;color:#768396;margin-top:6px;'>{html.escape(tr(hint))}</div>"
+            if hint
+            else ""
+        )
+        + "</div>"
+    )
 
 
 def phase_for(status):
@@ -114,7 +142,7 @@ def merge_caption(previous, caption):
 
 
 class LivePage:
-    """MainWindow mixin. The Live page: setup controls, session state, level meter and transcript view.
+    """MainWindow mixin. The Live page: pipeline ribbon, configure drawer, level meter and transcript view.
 
     Relies on the shell for self.controller, self.page, self.navigate, self.show_error and
     self.update_activity; see koeha.ui.main_window."""
@@ -124,19 +152,27 @@ class LivePage:
     def build_live(self):
         page, layout = self.page("Live Transcription", "Original speech and translation, without leaving the workspace.")
         settings = self.controller.settings
-        controls, controls_layout = card()
-        controls_layout.setContentsMargins(16, 14, 16, 14)
-        controls_layout.setSpacing(12)
-        # Session bar: what is happening now on the left, the one primary action on the right.
-        bar = QHBoxLayout()
-        bar.setSpacing(12)
+
+        # Responsive Pipeline Ribbon: Row 1 holds primary session controls; Row 2 holds eliding pipeline chips.
+        self.ribbon = QFrame()
+        self.ribbon.setObjectName("ribbon")
+        self.ribbon.setMinimumWidth(0)
+        ribbon_outer = QVBoxLayout(self.ribbon)
+        ribbon_outer.setContentsMargins(12, 8, 12, 8)
+        ribbon_outer.setSpacing(7)
+
+        ribbon_top = QHBoxLayout()
+        ribbon_top.setContentsMargins(0, 0, 0, 0)
+        ribbon_top.setSpacing(8)
+
         pill = QFrame()
         pill.setObjectName("pill")
+        pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         pill_layout = QHBoxLayout(pill)
-        pill_layout.setContentsMargins(12, 6, 14, 6)
-        pill_layout.setSpacing(8)
+        pill_layout.setContentsMargins(10, 5, 12, 5)
+        pill_layout.setSpacing(7)
         self.state_dot = QLabel("●")
-        self.state_dot.setStyleSheet(f"color:{PHASE_COLORS['READY']}; font-size:12px;")
+        self.state_dot.setStyleSheet(f"color:{PHASE_COLORS['READY']}; font-size:11px;")
         self.state_pulse = Pulse(self.state_dot)
         self.state_label = QLabel("READY")
         self.state_label.setObjectName("state")
@@ -144,61 +180,102 @@ class LivePage:
         self.state_time.setObjectName("timer")
         for widget in (self.state_dot, self.state_label, self.state_time):
             pill_layout.addWidget(widget)
-        bar.addWidget(pill)
+        ribbon_top.addWidget(pill)
+
         self.level_widget = QWidget()
         level = QHBoxLayout(self.level_widget)
-        level.setContentsMargins(0, 0, 0, 0)
-        level.setSpacing(8)
+        level.setContentsMargins(2, 0, 2, 0)
+        level.setSpacing(6)
         level_icon = QLabel()
-        level_icon.setPixmap(icon("audio", "#8796a8").pixmap(16, 16))
+        level_icon.setPixmap(icon("audio", "#768396").pixmap(14, 14))
         self.meter = QProgressBar()
         self.meter.setObjectName("meter")
         self.meter.setRange(0, 100)
         self.meter.setValue(0)
         self.meter.setTextVisible(False)
-        self.meter.setFixedWidth(110)
+        self.meter.setFixedWidth(78)
         self.meter.setAccessibleName(tr("Input level"))
         self.meter.setToolTip(tr("Input level"))
         level.addWidget(level_icon)
         level.addWidget(self.meter)
-        bar.addWidget(self.level_widget)
-        self.summary = ElidedLabel()
-        self.summary.setObjectName("muted")
-        bar.addWidget(self.summary, 20)
-        bar.addStretch(1)  # keeps controls at their natural size when the recap is hidden
-        pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        self.mode = choices([("Live Preview", "sentence"), ("Finalized Chunks", "chunk")],
-                            settings.mode)
+        ribbon_top.addWidget(self.level_widget)
+
+        ribbon_top.addStretch(1)
+
+        self.mode = choices([("Live Preview", "sentence"), ("Finalized Chunks", "chunk")], settings.mode)
         self.mode.setAccessibleName(tr("Delivery mode"))
-        self.mode.setMinimumWidth(200)
-        self.mode.setMaximumWidth(240)
-        bar.addWidget(self.mode)
-        self.setup_button = QPushButton(tr("Setup"))
+        self.mode.setMinimumWidth(120)
+        self.mode.setMaximumWidth(165)
+        ribbon_top.addWidget(self.mode)
+
+        self.setup_button = QPushButton(tr("Configure"))
         self.setup_button.setObjectName("ghost")
         self.setup_button.setCheckable(True)
         self.setup_button.setChecked(True)
-        self.setup_button.setIcon(icon("chevron_down", "#b4c2d3"))
+        self.setup_button.setIcon(icon("chevron_down", "#a9b4c4"))
         self.setup_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setup_button.setToolTip(tr("Show or hide input, recognition and translation setup"))
         self.setup_button.toggled.connect(self.show_setup)
         self.setup_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        bar.addWidget(self.setup_button)
+        ribbon_top.addWidget(self.setup_button)
+
         self.start_button = button("Start Live", self.toggle_live, "primary")
-        self.start_button.setIcon(icon("live", "#092a24"))
+        self.start_button.setIcon(icon("live", "#071f18"))
         self.start_button.setToolTip(tr("Start or stop live transcription") + "  (Ctrl+Enter)")
         self.start_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.start_button.setMinimumWidth(132)
-        bar.addWidget(self.start_button)
-        controls_layout.addLayout(bar)
-        # Setup panels: progressive disclosure, folded away automatically while a session runs.
-        self.input_controls = QWidget()
+        self.start_button.setMinimumWidth(114)
+        ribbon_top.addWidget(self.start_button)
+        ribbon_outer.addLayout(ribbon_top)
+
+        ribbon_flow = QHBoxLayout()
+        ribbon_flow.setContentsMargins(0, 0, 0, 0)
+        ribbon_flow.setSpacing(6)
+
+        self.input_chip = ElidedChipButton()
+        self.input_chip.setObjectName("chipBtn")
+        self.input_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        ribbon_flow.addWidget(self.input_chip)
+
+        arrow_in = QLabel("→")
+        arrow_in.setObjectName("muted")
+        arrow_in.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        ribbon_flow.addWidget(arrow_in)
+
+        self.asr_chip = ElidedChipButton()
+        self.asr_chip.setObjectName("chipBtn")
+        self.asr_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        ribbon_flow.addWidget(self.asr_chip)
+
+        arrow_asr = QLabel("→")
+        arrow_asr.setObjectName("muted")
+        arrow_asr.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        ribbon_flow.addWidget(arrow_asr)
+
+        self.ai_chip = ElidedChipButton()
+        self.ai_chip.setObjectName("chipBtn")
+        self.ai_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        ribbon_flow.addWidget(self.ai_chip)
+        ribbon_flow.addStretch(1)
+        ribbon_outer.addLayout(ribbon_flow)
+
+        layout.addWidget(self.ribbon)
+
+        # Progressive-disclosure Configure Drawer (folded away automatically while Live runs).
+        self.input_controls = QFrame()
+        self.input_controls.setObjectName("drawer")
+        self.input_controls.setMinimumWidth(0)
         setup = QVBoxLayout(self.input_controls)
-        setup.setContentsMargins(0, 0, 0, 0)
-        setup.setSpacing(8)
-        options = QHBoxLayout()
-        options.setSpacing(10)
-        self.source = choices([("System audio / loopback", "system"), ("Microphone", "microphone"),
-                               ("Application audio", "application")], settings.source)
+        setup.setContentsMargins(12, 12, 12, 10)
+        setup.setSpacing(10)
+
+        self.drawer_columns = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.drawer_columns.setSpacing(10)
+        options = self.drawer_columns
+
+        self.source = choices(
+            [("System audio / loopback", "system"), ("Microphone", "microphone"), ("Application audio", "application")],
+            settings.source,
+        )
         self.device = choices([])
         self.application_picker = choices([])
         self.application_picker.setPlaceholderText(tr("Choose an application"))
@@ -209,17 +286,23 @@ class LivePage:
         self.edge_media_pending = False
         self.edge_media_title = ""
         self.edge_media_loaded.connect(self.update_edge_media)
+
         self.model = choices([(m.name, m.id) for m in MODELS], settings.model)
-        self.vad_profile = choices([("Speech (dialogue)", SPEECH_VAD), ("Music/Vocal (singing)", MUSIC_VOCAL_VAD)],
-                                   settings.vad_profile)
+        self.vad_profile = choices(
+            [("Speech (dialogue)", SPEECH_VAD), ("Music/Vocal (singing)", MUSIC_VOCAL_VAD)],
+            settings.vad_profile,
+        )
         self.vad_profile.setAccessibleDescription(tr(VAD_PROFILE_HELP))
-        languages = [("Auto detect", "auto"), ("Japanese", "ja"), ("English", "en"), ("Thai", "th"),
-                     ("Chinese", "zh"), ("Korean", "ko")]
-        self.language = choices(languages, settings.language)
-        self.provider = choices([(p.name, p.id) for p in settings.translation_profiles] or [("Default", "default")],
-                                settings.translation_profile)
+        self.language = choices(SPOKEN_LANGUAGE_CHOICES, settings.language)
+        self.language.setMaxVisibleItems(12)
+
+        self.provider = choices(
+            [(p.name, p.id) for p in settings.translation_profiles] or [("Default", "default")],
+            settings.translation_profile,
+        )
         self.provider.currentIndexChanged.connect(self.select_connection_profile)
-        self.target = choices([("No translation", "off"), *languages[1:]], settings.target)
+        self.target = choices(TARGET_LANGUAGE_CHOICES, settings.target)
+        self.target.setMaxVisibleItems(12)
         self.live_translation_model = choices([])
         self.live_translation_model.setPlaceholderText(tr("Select a model"))
         self.live_translation_model.currentIndexChanged.connect(self.select_translation_model)
@@ -227,19 +310,49 @@ class LivePage:
         self.live_translation_status = ElidedLabel()
         self.live_translation_status.setObjectName("muted")
         self.live_translation_status.setTextFormat(Qt.TextFormat.PlainText)
+
+        self.prompt_style = choices([(p.name, p.id) for p in settings.prompt_profiles], settings.prompt_profile)
+        self.prompt_style.setAccessibleName(tr("Translation style"))
+        self.prompt_style.currentIndexChanged.connect(self.select_prompt_profile)
+        self.quick_prompt_button = button(
+            "Quick pick",
+            lambda: self.open_prompt_picker(self.quick_prompt_button),
+            "chipBtn",
+        )
+        self.quick_prompt_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.quick_prompt_button.setToolTip(tr("Search and pick a translation prompt style"))
+        self.edit_prompts_button = button("Manage", self.show_prompt_settings, "ghost")
+        self.edit_prompts_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.edit_prompts_button.setToolTip(tr("Open Translation Prompts library in Settings"))
+
         for title, glyph, fields in [
-                ("INPUT", "audio", [("Capture source", self.source), ("Audio device", self.device)]),
-                ("RECOGNITION", "wave", [("ASR model", self.model), ("Spoken language", self.language),
-                                         ("Voice detection profile", self.vad_profile)]),
-                ("TRANSLATION", "languages", [("Connection profile", self.provider),
-                                              ("Target language", self.target),
-                                              ("Translation model", self.live_translation_model)])]:
+            ("AUDIO INPUT", "audio", [("Capture source", self.source), ("Audio device", self.device)]),
+            (
+                "RECOGNITION",
+                "wave",
+                [
+                    ("ASR model", self.model),
+                    ("Spoken language", self.language),
+                    ("Voice detection profile", self.vad_profile),
+                ],
+            ),
+            (
+                "TRANSLATION",
+                "languages",
+                [
+                    ("Connection profile", self.provider),
+                    ("Target language", self.target),
+                    ("Translation model", self.live_translation_model),
+                ],
+            ),
+        ]:
             panel, panel_layout = card("inputCard")
+            panel.setMinimumWidth(0)
             panel_layout.setSpacing(6)
             header = QHBoxLayout()
             header.setSpacing(6)
             mark = QLabel()
-            mark.setPixmap(icon(glyph, "#8796a8").pixmap(14, 14))
+            mark.setPixmap(icon(glyph, "#768396").pixmap(14, 14))
             header.addWidget(mark)
             header.addWidget(label(title, "section"), 1)
             panel_layout.addLayout(header)
@@ -248,11 +361,12 @@ class LivePage:
                 field_label.setBuddy(widget)
                 panel_layout.addWidget(field_label)
                 widget.setAccessibleName(tr(name))
-                widget.setMinimumWidth(120)
+                widget.setMinimumWidth(0)
+                widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
                 panel_layout.addWidget(widget)
                 if widget is self.device:
                     self.device_label = field_label
-            if title == "INPUT":
+            if title == "AUDIO INPUT":
                 self.application_fields = QWidget()
                 app_layout = QVBoxLayout(self.application_fields)
                 app_layout.setContentsMargins(0, 0, 0, 0)
@@ -270,69 +384,131 @@ class LivePage:
                 app_layout.addLayout(row)
                 panel_layout.addWidget(self.application_fields)
                 self.application_fields.hide()
+            if title == "RECOGNITION":
+                panel_layout.addWidget(label(VAD_PROFILE_HELP, "muted"))
             if title == "TRANSLATION":
-                footer = QHBoxLayout()
-                footer.addWidget(self.live_translation_status, 1)
-                footer.addWidget(self.live_translation_load, alignment=Qt.AlignmentFlag.AlignTop)
-                panel_layout.addLayout(footer)
+                status_row = QHBoxLayout()
+                status_row.addWidget(self.live_translation_status, 1)
+                status_row.addWidget(self.live_translation_load, alignment=Qt.AlignmentFlag.AlignTop)
+                panel_layout.addLayout(status_row)
+
+                style_header = QHBoxLayout()
+                style_header.setContentsMargins(0, 0, 0, 0)
+                style_header.setSpacing(6)
+                style_label = label("Translation style", "muted")
+                style_label.setBuddy(self.prompt_style)
+                style_label.setWordWrap(False)
+                style_header.addWidget(style_label, 1)
+                style_header.addWidget(self.quick_prompt_button)
+                style_header.addWidget(self.edit_prompts_button)
+                panel_layout.addLayout(style_header)
+                self.drawer_prompt_slot = QHBoxLayout()
+                self.drawer_prompt_slot.setContentsMargins(0, 0, 0, 0)
+                self.drawer_prompt_slot.setSpacing(6)
+                self.prompt_style.setMinimumWidth(0)
+                self.prompt_style.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                self.drawer_prompt_slot.addWidget(self.prompt_style, 1)
+                panel_layout.addLayout(self.drawer_prompt_slot)
             panel_layout.addStretch()
             options.addWidget(panel, 1)
+
         setup.addLayout(options)
-        setup.addWidget(label(VAD_PROFILE_HELP, "muted"))
-        more = QHBoxLayout()
-        prompt_label = label("Translation style", "muted")
-        prompt_label.setWordWrap(False)
-        more.addWidget(prompt_label)
-        self.prompt_style = choices([(p.name, p.id) for p in settings.prompt_profiles], settings.prompt_profile)
-        self.prompt_style.setAccessibleName(tr("Translation style"))
-        prompt_label.setBuddy(self.prompt_style)
-        self.prompt_style.setMaximumWidth(300)
-        self.prompt_style.currentIndexChanged.connect(self.select_prompt_profile)
-        more.addWidget(self.prompt_style, 1)
-        self.edit_prompts_button = button("Edit prompts", self.show_prompt_settings, "ghost")
-        more.addWidget(self.edit_prompts_button)
-        more.addStretch()
+
+        drawer_footer = QHBoxLayout()
+        drawer_footer.setContentsMargins(0, 0, 0, 0)
+        drawer_footer.addStretch(1)
         self.advanced_button = button("More settings", lambda: self.navigate(4), "link")
         self.advanced_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        more.addWidget(self.advanced_button)
-        for combo in (self.source, self.device, self.application_picker, self.model, self.language,
-                      self.vad_profile, self.target, self.mode):
+        drawer_footer.addWidget(self.advanced_button)
+        setup.addLayout(drawer_footer)
+
+        self.input_chip.clicked.connect(lambda: self._toggle_drawer_from_chip(self.source))
+        self.asr_chip.clicked.connect(lambda: self._toggle_drawer_from_chip(self.model))
+        self.ai_chip.clicked.connect(lambda: self.open_prompt_picker(self.ai_chip))
+
+        for combo in (
+            self.source,
+            self.device,
+            self.application_picker,
+            self.model,
+            self.language,
+            self.vad_profile,
+            self.target,
+            self.mode,
+            self.prompt_style,
+            self.live_translation_model,
+        ):
             combo.currentIndexChanged.connect(self.update_summary)
         self.source.currentIndexChanged.connect(self.refresh_devices)
-        controls_layout.addWidget(self.input_controls)
-        controls_layout.addLayout(more)
-        layout.addWidget(controls)
+        layout.addWidget(self.input_controls)
+
+        # Compact single-line recap + live prompt selector shown only when the Configure drawer is folded.
+        self.folded_bar = QFrame()
+        self.folded_bar.setObjectName("pill")
+        folded_layout = QHBoxLayout(self.folded_bar)
+        folded_layout.setContentsMargins(12, 5, 10, 5)
+        folded_layout.setSpacing(10)
+        self.summary = ElidedLabel()
+        self.summary.setObjectName("muted")
+        folded_layout.addWidget(self.summary, 1)
+        style_hint = label("Style", "muted")
+        style_hint.setWordWrap(False)
+        folded_layout.addWidget(style_hint)
+        self.subbar_prompt_slot = QHBoxLayout()
+        self.subbar_prompt_slot.setContentsMargins(0, 0, 0, 0)
+        self.subbar_prompt_slot.setSpacing(6)
+        folded_layout.addLayout(self.subbar_prompt_slot)
+        self.folded_bar.hide()
+        layout.addWidget(self.folded_bar)
+
         self.translation_http_warning = label(HTTP_WARNING, "warning")
         layout.addWidget(self.translation_http_warning)
-        # Transcript view: a segmented control, so the current layout is always visible.
-        views = QHBoxLayout()
-        views.setSpacing(0)
-        view_label = label("TRANSCRIPT VIEW", "section")
-        view_label.setWordWrap(False)
-        views.addWidget(view_label)
-        views.addSpacing(12)
+
+        # Transcript view subbar: responsive segmented mode switcher + floating overlay toggle.
+        self.views_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self.views_layout.setContentsMargins(0, 0, 0, 0)
+        self.views_layout.setSpacing(8)
+
+        segments_row = QHBoxLayout()
+        segments_row.setContentsMargins(0, 0, 0, 0)
+        segments_row.setSpacing(0)
+        self.view_label = label("TRANSCRIPT VIEW", "section")
+        self.view_label.setWordWrap(False)
+        segments_row.addWidget(self.view_label)
+        segments_row.addSpacing(10)
         self.layout_buttons = {}
-        for index, (mode, title) in enumerate([("dual", "Side by side"), ("stack", "Stacked"),
-                                               ("preview", "Original only")]):
+        modes = [
+            ("dual", "Side by side"),
+            ("stack", "Stacked"),
+            ("preview", "Original only"),
+            ("stage", "Focus Stage"),
+        ]
+        positions = ["first", "middle", "middle", "last"]
+        for index, (mode, title) in enumerate(modes):
             segment = QPushButton(tr(title))
             segment.setObjectName("segment")
-            segment.setProperty("position", ["first", "middle", "last"][index])
+            segment.setProperty("position", positions[index])
             segment.setCheckable(True)
             segment.setAutoExclusive(True)
             segment.setCursor(Qt.CursorShape.PointingHandCursor)
             segment.clicked.connect(lambda checked=False, m=mode: self.set_layout(m, remember=True))
-            views.addWidget(segment)
+            segments_row.addWidget(segment)
             self.layout_buttons[mode] = segment
-        views.addStretch()
+        segments_row.addStretch(1)
+        self.views_layout.addLayout(segments_row, 1)
+
         self.overlay_button = QPushButton(tr("Floating captions"))
         self.overlay_button.setObjectName("ghost")
-        self.overlay_button.setIcon(icon("overlay", "#b4c2d3"))
+        self.overlay_button.setIcon(icon("overlay", "#a9b4c4"))
         self.overlay_button.setCheckable(True)
         self.overlay_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.overlay_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.overlay_button.clicked.connect(self.toggle_overlay)
-        views.addWidget(self.overlay_button)
-        layout.addSpacing(4)
-        layout.addLayout(views)
+        self.views_layout.addWidget(self.overlay_button)
+
+        layout.addSpacing(2)
+        layout.addLayout(self.views_layout)
+
         self.transcripts = QSplitter(Qt.Orientation.Horizontal)
         self.transcripts.setHandleWidth(10)
         self.original_panel, self.original = self.transcript_panel("Original transcript")
@@ -344,11 +520,37 @@ class LivePage:
         self.transcripts.setStretchFactor(1, 1)
         self.transcripts.setMinimumHeight(270)
         layout.addWidget(self.transcripts, 1)
+
+        self.stage_panel, stage_layout = card()
+        stage_layout.setContentsMargins(18, 14, 18, 14)
+        stage_layout.setSpacing(8)
+        stage_header = QHBoxLayout()
+        stage_header.setSpacing(8)
+        stage_header.addWidget(label("Focus Stage", "panelTitle"))
+        stage_header.addStretch(1)
+        self.stage_meta = label("", "mono")
+        self.stage_meta.setWordWrap(False)
+        stage_header.addWidget(self.stage_meta)
+        stage_layout.addLayout(stage_header)
+        self.stage_view = QTextBrowser()
+        self.stage_view.setOpenExternalLinks(False)
+        self.stage_view.setMinimumHeight(180)
+        self.stage_view.setAccessibleName(tr("Focus Stage"))
+        stage_layout.addWidget(self.stage_view, 1)
+        self.stage_panel.setMinimumHeight(270)
+        self.stage_panel.hide()
+        layout.addWidget(self.stage_panel, 1)
+
+        self.prompt_picker = QuickPromptPicker(page)
+        self.prompt_picker.profileChosen.connect(self._apply_picked_prompt)
+        self.prompt_picker.manageRequested.connect(self.show_prompt_settings)
+
         self.update_summary()
         return page
 
     def transcript_panel(self, title):
         panel, layout = card()
+        panel.setMinimumWidth(0)
         layout.setContentsMargins(16, 12, 16, 12)
         layout.addWidget(label(title, "panelTitle"))
         text = QTextBrowser()
@@ -357,6 +559,104 @@ class LivePage:
         text.setAccessibleName(tr(title))
         layout.addWidget(text, 1)
         return panel, text
+
+    def update_live_responsive(self):
+        """Adapt the Live workspace smoothly to narrow windows, wide locales, and Windows DPI scaling."""
+        width = self.workspace_width() if hasattr(self, "workspace_width") else self.width()
+        inner = max(0, width - 56)
+        if hasattr(self, "drawer_columns"):
+            stacked = width < 820
+            self.drawer_columns.setDirection(
+                QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "views_layout") and hasattr(self, "layout_buttons"):
+            seg_w = sum(btn.sizeHint().width() for btn in self.layout_buttons.values())
+            ov_w = self.overlay_button.sizeHint().width() if hasattr(self, "overlay_button") else 0
+            lbl_w = (self.view_label.sizeHint().width() + 10) if hasattr(self, "view_label") else 0
+            if hasattr(self, "view_label"):
+                self.view_label.setVisible(seg_w + ov_w + lbl_w + 16 <= inner)
+            self.views_layout.setDirection(
+                QBoxLayout.Direction.TopToBottom if (seg_w + ov_w + 16 > inner) else QBoxLayout.Direction.LeftToRight
+            )
+
+    def _toggle_drawer_from_chip(self, focus_widget=None):
+        opening = not self.setup_button.isChecked()
+        self.setup_button.setChecked(opening)
+        if opening and focus_widget is not None:
+            focus_widget.setFocus()
+
+    def open_prompt_picker(self, anchor=None):
+        """Show the searchable Quick Prompt Picker anchored near the clicked chip or button."""
+        profiles = (
+            self.prompt_profiles.profiles
+            if hasattr(self, "prompt_profiles")
+            else self.controller.settings.prompt_profiles
+        )
+        active_id = self.prompt_style.currentData() or self.controller.settings.prompt_profile
+        self.prompt_picker.set_profiles(profiles, active_id=active_id)
+        self.prompt_picker.show_near(anchor or self.ai_chip)
+
+    def _apply_picked_prompt(self, profile_id: str):
+        index = self.prompt_style.findData(profile_id)
+        if index >= 0:
+            if index != self.prompt_style.currentIndex():
+                self.prompt_style.setCurrentIndex(index)
+            else:
+                self.select_prompt_profile()
+        self.update_summary()
+
+    def _place_prompt_style(self, in_drawer: bool):
+        if not hasattr(self, "drawer_prompt_slot") or not hasattr(self, "subbar_prompt_slot"):
+            return
+        if in_drawer:
+            if self.drawer_prompt_slot.indexOf(self.prompt_style) == -1:
+                self.subbar_prompt_slot.removeWidget(self.prompt_style)
+                self.drawer_prompt_slot.insertWidget(0, self.prompt_style, 1)
+            self.prompt_style.setMinimumWidth(0)
+            self.prompt_style.setMaximumWidth(16777215)
+        else:
+            if self.subbar_prompt_slot.indexOf(self.prompt_style) == -1:
+                self.drawer_prompt_slot.removeWidget(self.prompt_style)
+                self.subbar_prompt_slot.addWidget(self.prompt_style)
+            self.prompt_style.setMinimumWidth(110)
+            self.prompt_style.setMaximumWidth(185)
+        self.prompt_style.setVisible(True)
+
+    def _sync_pipeline_chips(self):
+        if not hasattr(self, "input_chip"):
+            return
+        source_kind = self.source.currentData()
+        application = self.application_picker.currentData()
+        if source_kind == "application":
+            in_name = application.name if application else tr("Choose app")
+            in_full = f"{self.source.currentText()}: {in_name}"
+        elif self.device.currentData() is not None:
+            in_name = self.device.currentText()
+            in_full = f"{self.source.currentText()}: {in_name}"
+        else:
+            in_name = "Mic" if source_kind == "microphone" else "System"
+            in_full = self.source.currentText()
+        self.input_chip.setText(f"IN · {_clip(in_name, 16)}")
+        self.input_chip.setToolTip(in_full)
+
+        model_full = self.model.currentText()
+        model_short = model_full.split(" · ")[0]
+        vad_short = "Music/Vocal" if self.vad_profile.currentData() == MUSIC_VOCAL_VAD else "Speech"
+        self.asr_chip.setText(f"ASR · {_clip(model_short, 18)} · {vad_short}")
+        self.asr_chip.setToolTip(f"{model_full} · {self.language.currentText()} · {self.vad_profile.currentText()}")
+
+        target_code = self.target.currentData()
+        target_short = "Off" if target_code == "off" else str(target_code).upper()
+        provider_name = self.provider.currentText() or "Default"
+        prompt_name = self.prompt_style.currentText() or tr("Default")
+        self.ai_chip.setText(
+            f"AI · {_clip(provider_name, 12)} → {target_short} · {_clip(prompt_name, 14)} ▾"
+        )
+        self.ai_chip.setToolTip(
+            f"{provider_name} → {self.target.currentText()} · {prompt_name}"
+        )
+        if hasattr(self, "stage_meta"):
+            self.stage_meta.setText(f"{model_short} · {target_short} · {prompt_name}")
 
     def refresh_devices(self):
         by_app = self.source.currentData() == "application"
@@ -383,6 +683,7 @@ class LivePage:
                 self.device.setCurrentIndex(selected)
         except Exception as error:
             self.show_error("Audio devices: " + str(error))
+        self.update_summary()
 
     def refresh_applications(self):
         chosen = self.application_picker.currentData()
@@ -472,8 +773,11 @@ class LivePage:
         by_app = self.source.currentData() == "application"
         application = self.application_picker.currentData()
         if by_app and application is None:
-            self.show_error("Choose an application in Live before starting." if application_audio_supported()
-                            else "Application audio requires Windows build 20348 or later.")
+            self.show_error(
+                "Choose an application in Live before starting."
+                if application_audio_supported()
+                else "Application audio requires Windows build 20348 or later."
+            )
             return
         if self.save_settings():
             settings = self.controller.settings
@@ -505,8 +809,10 @@ class LivePage:
         box.setIcon(QMessageBox.Icon.Information)
         box.setWindowTitle(tr("Additional model download required"))
         box.setText(
-            tr("Built-in local translation requires downloading {model} ({size}) and its GPU runtime first.\n\n"
-               "Go to Models to download it now?").format(model=model.name, size=model.size.split(" · ")[0])
+            tr(
+                "Built-in local translation requires downloading {model} ({size}) and its GPU runtime first.\n\n"
+                "Go to Models to download it now?"
+            ).format(model=model.name, size=model.size.split(" · ")[0])
         )
         warp_button = box.addButton(tr("Go to Models"), QMessageBox.ButtonRole.AcceptRole)
         box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
@@ -516,7 +822,8 @@ class LivePage:
 
     def show_setup(self, visible):
         self.input_controls.setVisible(visible)
-        self.setup_button.setIcon(icon("chevron_down" if visible else "chevron_right", "#b4c2d3"))
+        self._place_prompt_style(visible)
+        self.setup_button.setIcon(icon("chevron_down" if visible else "chevron_right", "#a9b4c4"))
         self.setup_button.setAccessibleDescription(tr("Expanded") if visible else tr("Collapsed"))
         if visible:
             fade_in(self.input_controls)
@@ -528,28 +835,54 @@ class LivePage:
         self.vad_profile.setFocus()
 
     def update_summary(self):
-        """One-line recap of the setup, shown while the panels are folded away."""
+        """One-line recap of the setup, synced with the pipeline chips."""
         if not hasattr(self, "summary"):
             return
         target = self.target.currentData()
-        endpoint = (self.connections.endpoint.text() if hasattr(self, "connections")
-                    else self.controller.settings.translation_url)
+        endpoint = (
+            self.connections.endpoint.text()
+            if hasattr(self, "connections")
+            else self.controller.settings.translation_url
+        )
         self.translation_http_warning.setVisible(target != "off" and uses_remote_http(endpoint))
         application = self.application_picker.currentData()
-        source = (application.name if self.source.currentData() == "application" and application
-                  else self.source.currentText())
-        parts = [self.vad_profile.currentText(), source, self.model.currentText().split(" · ")[0],
-                 self.language.currentText() + (" → " + self.target.currentText() if target != "off" else ""),
-                 self.mode.currentText().split(" · ")[0]]
+        source = (
+            application.name
+            if self.source.currentData() == "application" and application
+            else self.source.currentText()
+        )
+        parts = [
+            self.vad_profile.currentText(),
+            source,
+            self.model.currentText().split(" · ")[0],
+            self.language.currentText() + (" → " + self.target.currentText() if target != "off" else ""),
+            self.mode.currentText().split(" · ")[0],
+        ]
+        folded = self.input_controls.isHidden()
+        if hasattr(self, "folded_bar"):
+            self.folded_bar.setVisible(folded)
+            if folded and self.folded_bar.layout() is not None:
+                self.folded_bar.layout().activate()
+        self.summary.setVisible(folded)
         self.summary.setText("  ·  ".join(parts))
-        self.summary.setVisible(self.input_controls.isHidden())
+        self._sync_pipeline_chips()
 
     def set_layout(self, mode, remember=False):
         mode = mode if mode in self.layout_buttons else "dual"
-        self.transcripts.setOrientation(Qt.Orientation.Horizontal if mode == "dual" else Qt.Orientation.Vertical)
-        self.translated_panel.setVisible(mode != "preview")
+        is_stage = mode == "stage"
+        self.transcripts.setVisible(not is_stage)
+        self.stage_panel.setVisible(is_stage)
+        if not is_stage:
+            self.transcripts.setOrientation(
+                Qt.Orientation.Horizontal if mode == "dual" else Qt.Orientation.Vertical
+            )
+            self.translated_panel.setVisible(mode != "preview")
+            QTimer.singleShot(0, lambda: self.transcripts.setSizes([10000, 10000]))  # equal halves
         self.layout_buttons[mode].setChecked(True)
-        QTimer.singleShot(0, lambda: self.transcripts.setSizes([10000, 10000]))  # equal halves
+        if any(c.text for c in self.lines.values()):
+            self.render_transcript()
+        else:
+            self.render_empty_states()
         if remember:
             self.remember(transcript_layout=mode)
 
@@ -567,32 +900,39 @@ class LivePage:
             "STOPPING": ("Finishing", "Processing the last audio"),
         }
         title, hint = hints.get(self.phase, ("Working", ""))
-        self.original.setHtml(empty_html(title, hint))
+        self.original.setHtml(_obsidian_empty_html(title, hint))
         translation_off = self.target.currentData() == "off"
-        self.translated.setHtml(empty_html("Translation is off" if translation_off else "Translation",
-                                           "Choose a target language in Setup" if translation_off
-                                           else "Finalized translations appear here"))
+        self.translated.setHtml(
+            _obsidian_empty_html(
+                "Translation is off" if translation_off else "Translation",
+                "Choose a target language in Configure"
+                if translation_off
+                else "Finalized translations appear here",
+            )
+        )
+        if hasattr(self, "stage_view"):
+            self.stage_view.setHtml(_obsidian_empty_html(title, hint))
 
     def on_running(self, active):
         self.active = active
         self.start_button.setEnabled(True)
         self.start_button.setText(tr("Stop" if active else "Start Live"))
-        self.start_button.setIcon(icon("stop" if active else "live", "#ffd9d9" if active else "#092a24"))
+        self.start_button.setIcon(icon("stop" if active else "live", "#fecdd3" if active else "#071f18"))
         # Stop is a different kind of action, so it gets its own colour rather than reusing the primary.
         self.start_button.setObjectName("stop" if active else "primary")
         self.start_button.style().unpolish(self.start_button)
         self.start_button.style().polish(self.start_button)
-        self.input_controls.setEnabled(not active)
-        self.mode.setEnabled(not active)
-        # While live the mode is fixed (it is in the recap) and the level meter becomes meaningful.
-        self.mode.setVisible(not active)
-        self.level_widget.setVisible(active and self.workspace_width() >= 860)
         if active:
             # Fold the setup away so the transcript gets the room; restore the user's choice afterwards.
             self.setup_was_open = self.setup_button.isChecked()
             self.setup_button.setChecked(False)
+            self.input_controls.setEnabled(False)
+            self.mode.setEnabled(False)
+            self.mode.setVisible(False)
+            self.level_widget.setVisible(self.workspace_width() >= 860)
             self.banner.hide()
             self.lines.clear()
+            self.stability.clear()
             self.overlay_playback.reset()
             self.overlay_playback.configure(**self.overlay_playback_config())
             self.overlay.set_caption("", "")
@@ -600,6 +940,10 @@ class LivePage:
                 self.overlay.show()
                 self.overlay_button.setChecked(True)
         else:
+            self.input_controls.setEnabled(True)
+            self.mode.setEnabled(True)
+            self.mode.setVisible(True)
+            self.level_widget.setVisible(False)
             self.clear_live_overlay()
             if getattr(self, "setup_was_open", False):
                 self.setup_button.setChecked(True)
@@ -614,7 +958,7 @@ class LivePage:
         self.phase, self.status_text = phase, status
         self.state_label.setText(phase)
         self.state_label.setToolTip(tr(status))
-        self.state_dot.setStyleSheet(f"color:{PHASE_COLORS[phase]}; font-size:12px;")
+        self.state_dot.setStyleSheet(f"color:{PHASE_COLORS[phase]}; font-size:11px;")
         self.state_pulse.set_active(phase != "READY")
         if changed and self.active and phase == "STOPPING":
             self.clear_live_overlay()
@@ -634,6 +978,129 @@ class LivePage:
         self.state_time.setVisible(timed)
         self.statusBar().showMessage(message)
 
+    def render_transcript(self):
+        """Render the latest captions across Original, Translation, and Focus Stage views."""
+        visible = [self.lines[key] for key in sorted(self.lines)][-10:]
+        translation_off = self.target.currentData() == "off"
+
+        def block(c, translated=False):
+            text = c.translation if translated else c.text
+            if translated and c.translation_error:
+                text = "Translation failed: " + c.translation_error
+            if not text:
+                return ""
+            is_draft = not c.final
+            ts = format_clock(c.start)
+            marker = "" if c.final else tr(" · live preview")
+            marker_html = (
+                f"<span style='color:{'#38BDF8' if translated else '#34D399'};'>{html.escape(marker)}</span>"
+                if marker
+                else ""
+            )
+            meta = (
+                f"<div style='font-family:\"Cascadia Mono\",\"Consolas\",monospace;"
+                f"font-size:12px;color:#768396;margin-bottom:3px;'>{ts}{marker_html}</div>"
+            )
+            rendered = html.escape(text)
+            if is_draft and not translated and c.id in self.stability:
+                stable = self.stability[c.id].stable
+                if stable and text.startswith(stable):
+                    rendered = (
+                        f"<span style='color:#ECEEF2;'>{html.escape(stable)}</span>"
+                        f"<span style='color:#34D399;'>{html.escape(text[len(stable):])}</span>"
+                    )
+            body_color = "#FECDD3" if (translated and c.translation_error) else (
+                "#ECEEF2" if c.final or not translated else "#BAE6FD"
+            )
+            body = f"<div style='font-size:16px;line-height:1.45;color:{body_color};'>{rendered}</div>"
+            if is_draft:
+                border_color = "#38BDF8" if translated else "#34D399"
+                return (
+                    "<table width='100%' cellspacing='0' cellpadding='0' border='0' "
+                    "style='margin:0 0 10px 0;'>"
+                    f"<tr><td style='border-left:3px solid {border_color};"
+                    f"background-color:#111318;padding:7px 11px;'>{meta}{body}</td></tr></table>"
+                )
+            return f"<div style='margin:0 0 12px 0;padding:2px 0;'>{meta}{body}</div>"
+
+        original_html = "".join(block(c) for c in visible)
+        translated_html = "".join(block(c, True) for c in visible)
+        if not original_html:
+            self.render_empty_states()
+            return
+
+        self.original.setHtml(original_html)
+        self.translated.setHtml(
+            translated_html
+            or _obsidian_empty_html(
+                "Translation is off" if translation_off else "Translating…",
+                "Choose a target language in Configure"
+                if translation_off
+                else "Finalized translations appear here",
+            )
+        )
+
+        if hasattr(self, "stage_view"):
+            stage_lines = [c for c in visible if c.text][-5:]
+            stage_parts = []
+            for earlier in stage_lines[:-1]:
+                ts = format_clock(earlier.start)
+                orig = html.escape(earlier.text)
+                trans = ""
+                if earlier.translation_error:
+                    trans = f"<div style='font-size:14px;color:#FDA4AF;margin-top:2px;'>{html.escape('Translation failed: ' + earlier.translation_error)}</div>"
+                elif earlier.translation and not translation_off:
+                    trans = f"<div style='font-size:15px;color:#8E9BAE;margin-top:2px;'>{html.escape(earlier.translation)}</div>"
+                stage_parts.append(
+                    "<div style='margin:0 0 14px 0;padding:0 12px;'>"
+                    f"<div style='font-family:\"Cascadia Mono\",\"Consolas\",monospace;font-size:11px;color:#556070;'>{ts}</div>"
+                    f"<div style='font-size:13px;color:#768396;margin-top:2px;'>{orig}</div>"
+                    f"{trans}</div>"
+                )
+            if stage_lines:
+                latest = stage_lines[-1]
+                ts = format_clock(latest.start)
+                live_tag = (
+                    f"<span style='color:#34D399;'>{html.escape(tr(' · live preview'))}</span>"
+                    if not latest.final
+                    else ""
+                )
+                orig_text = html.escape(latest.text)
+                if latest.translation_error:
+                    primary_block = (
+                        f"<div style='font-size:15px;color:#A9B4C4;margin-top:6px;'>{orig_text}</div>"
+                        f"<div style='font-size:18px;font-weight:600;color:#FECDD3;margin-top:6px;'>"
+                        f"{html.escape('Translation failed: ' + latest.translation_error)}</div>"
+                    )
+                elif latest.translation and not translation_off:
+                    primary_block = (
+                        f"<div style='font-size:15px;color:#A9B4C4;margin-top:6px;'>{orig_text}</div>"
+                        f"<div style='font-size:22px;font-weight:600;line-height:1.4;color:#ECEEF2;margin-top:6px;'>"
+                        f"{html.escape(latest.translation)}</div>"
+                    )
+                elif not translation_off:
+                    primary_block = (
+                        f"<div style='font-size:20px;font-weight:600;line-height:1.4;color:#ECEEF2;margin-top:6px;'>"
+                        f"{orig_text}</div>"
+                        f"<div style='font-size:13px;color:#768396;margin-top:4px;'>{html.escape(tr('Translating…'))}</div>"
+                    )
+                else:
+                    primary_block = (
+                        f"<div style='font-size:21px;font-weight:600;line-height:1.4;color:#ECEEF2;margin-top:6px;'>"
+                        f"{orig_text}</div>"
+                    )
+                stage_parts.append(
+                    "<table width='100%' cellspacing='0' cellpadding='0' border='0' style='margin-top:6px;'>"
+                    "<tr><td style='border-left:3px solid #34D399;background-color:#111318;padding:14px 18px;'>"
+                    f"<div style='font-family:\"Cascadia Mono\",\"Consolas\",monospace;font-size:12px;color:#768396;'>"
+                    f"{ts}{live_tag}</div>"
+                    f"{primary_block}</td></tr></table>"
+                )
+            self.stage_view.setHtml("".join(stage_parts))
+
+        for text in (self.original, self.translated, *([self.stage_view] if hasattr(self, "stage_view") else [])):
+            text.verticalScrollBar().setValue(text.verticalScrollBar().maximum())
+
     def on_caption(self, incoming):
         caption = merge_caption(self.lines.get(incoming.id), incoming)
         if caption is None:
@@ -644,35 +1111,8 @@ class LivePage:
         for old in sorted(self.lines)[:-200]:
             self.lines.pop(old, None)
             self.stability.pop(old, None)
+        self.render_transcript()
         visible = [self.lines[key] for key in sorted(self.lines)][-10:]
-        def block(c, translated=False):
-            text = c.translation if translated else c.text
-            if translated and c.translation_error:
-                text = "Translation failed: " + c.translation_error
-            if not text:
-                return ""
-            color = "#eef3fa" if c.final else "#a5e5c6"
-            marker = "" if c.final else " · live preview"
-            rendered = html.escape(text)
-            if not c.final and not translated:
-                stable = self.stability[c.id].stable
-                if stable and text.startswith(stable):
-                    rendered = f"<span style='color:#eef3fa'>{html.escape(stable)}</span>" + html.escape(text[len(stable):])
-            return (f"<p style='margin:0 0 12px 0'>"
-                    f"<span style='font-size:12px;color:#8796a8'>{format_clock(c.start)}{tr(marker)}</span><br>"
-                    f"<span style='font-size:17px;color:{color}'>{rendered}</span></p>")
-        original_html = "".join(block(c) for c in visible)
-        translated_html = "".join(block(c, True) for c in visible)
-        if not original_html:
-            self.render_empty_states()
-        else:
-            self.original.setHtml(original_html)
-            translation_off = self.target.currentData() == "off"
-            self.translated.setHtml(translated_html or empty_html(
-                "Translation is off" if translation_off else "Translating…",
-                "Choose a target language in Setup" if translation_off else "Finalized translations appear here"))
-        for text in [self.original, self.translated]:
-            text.verticalScrollBar().setValue(text.verticalScrollBar().maximum())
         if visible and self.active and self.phase != "STOPPING":
             last = visible[-1]
             stable = self.stability[caption.id].stable if caption.id in self.stability else ""
