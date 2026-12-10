@@ -3,20 +3,35 @@ import threading
 import uuid
 from dataclasses import replace
 
+import httpx
 from PySide6.QtCore import QObject, Signal
 
 from koeha.audio.applications import application_audio_supported
 from koeha.audio.capture import capture, capture_application, file_audio, frames
 from koeha.audio.pipeline import LivePipeline
 from koeha.audio.vad import VoiceDetector
-from koeha.audio.vocal import load_music_separator
+from koeha.audio.vocal import ensure_kim_vocal_2, kim_vocal_2_path, load_music_separator
 from koeha.core.paths import data_root
 from koeha.core.settings import MUSIC_VOCAL_VAD, Settings
 from koeha.history.store import History
-from koeha.models.catalog import by_id, delete_model, is_ready, prepare
+from koeha.models.catalog import (
+    BUILTIN_TRANSLATION_MODEL_ID,
+    by_id,
+    delete_model,
+    is_ready,
+    is_translation_model,
+    prepare,
+)
 from koeha.models.engines import check_engine, delete_engine, repair_engine
-from koeha.recognition.recognizer import CPU_NOTICE, Recognizer, recognition_context
-from koeha.translation.prompt_profiles import translation_instruction
+from koeha.recognition.recognizer import (
+    CPU_NOTICE,
+    Recognizer,
+    WorkerVocalSeparator,
+    recognition_context,
+)
+from koeha.translation.connection_profiles import is_builtin_provider
+from koeha.translation.local_server import LocalTranslationServer
+from koeha.translation.prompt_profiles import subtitle_request_instruction, translation_instruction
 from koeha.translation.translator import Translator
 
 
@@ -138,6 +153,20 @@ class Controller(QObject):
         self.models_changed.emit()
         return True
 
+    @staticmethod
+    def _builtin_translation_model(settings):
+        if settings.target == "off":
+            return None
+        profile = next((p for p in settings.translation_profiles if p.id == settings.translation_profile), None)
+        if profile is None or not is_builtin_provider(profile.provider):
+            return None
+        model_id = (profile.model or settings.translation_model or BUILTIN_TRANSLATION_MODEL_ID).strip()
+        try:
+            model = by_id(model_id)
+        except StopIteration:
+            return None
+        return model if is_translation_model(model) else None
+
     def start(self, file=None, *, application=None):
         if self.jobs:
             self.error.emit("Wait for setup or engine maintenance to finish before starting a session.")
@@ -157,7 +186,13 @@ class Controller(QObject):
         if not is_ready(self.root, model):
             self.error.emit("Download the selected recognition model in Models before starting.")
             return
-        if settings.target != "off" and not settings.translation_model.strip():
+        active_profile = next((p for p in settings.translation_profiles if p.id == settings.translation_profile), None)
+        if settings.target != "off" and active_profile is not None and is_builtin_provider(active_profile.provider):
+            builtin_model = self._builtin_translation_model(settings)
+            if builtin_model is None or not is_ready(self.root, builtin_model):
+                self.error.emit("Download the selected built-in translation model in Models before starting.")
+                return
+        elif settings.target != "off" and not settings.translation_model.strip():
             self.error.emit("Enter a translation model in Settings, or choose No translation.")
             return
         self.generation = uuid.uuid4().hex
@@ -171,7 +206,9 @@ class Controller(QObject):
         self.thread.start()
 
     def _run(self, settings, model, file, generation, application=None):
-        decoder = translator = None
+        decoder = translator = local_server = None
+        local_server_error = None
+        local_server_thread = None
         session = self.session
         def emit(caption):
             if generation == self.generation:
@@ -179,15 +216,60 @@ class Controller(QObject):
                     self.history.save(session, caption)
                 self.caption.emit(caption)
         try:
+            builtin_model = self._builtin_translation_model(settings)
+            if builtin_model is not None:
+                prompt_text = self._translation_prompt or translation_instruction(settings)
+                warmup_prompt = prompt_text + "\n\n" + subtitle_request_instruction(settings.target)
+
+                def start_local_translation():
+                    nonlocal local_server, local_server_error
+                    try:
+                        server = LocalTranslationServer(self.root, builtin_model, self.stop_event.is_set)
+                        local_server = server
+                        server.warmup(warmup_prompt)
+                    except BaseException as err:
+                        local_server_error = err
+
+                local_server_thread = threading.Thread(
+                    target=start_local_translation, name="koeha-translation-server", daemon=True
+                )
+                local_server_thread.start()
+
+            vocal_model = None
+            if settings.vad_profile == MUSIC_VOCAL_VAD and model.runtime != "llama":
+                try:
+                    if not kim_vocal_2_path(self.root).is_file():
+                        self.status.emit("Downloading vocal separator (Kim Vocal 2)")
+                    vocal_model = ensure_kim_vocal_2(self.root, cancel=self.stop_event.is_set)
+                except InterruptedError:
+                    return
+                except (httpx.HTTPError, OSError):
+                    vocal_model = None
+
             extra = {"transcript_mode": settings.cohere_transcript_mode} if model.id.startswith("cohere-transcribe-2") else {}
+            if vocal_model is not None:
+                extra["vocal_model"] = vocal_model
             decoder = Recognizer(self.root, model, settings.language, recognition_context(settings),
                                  self.status.emit, self.stop_event.is_set, **extra)
             if self.stop_event.is_set():
                 return
+            if local_server_thread is not None:
+                if local_server_thread.is_alive():
+                    self.status.emit("Loading local translation model")
+                local_server_thread.join()
+                if self.stop_event.is_set():
+                    return
+                if local_server_error is not None:
+                    if isinstance(local_server_error, InterruptedError):
+                        return
+                    raise local_server_error
             if decoder.device == "cpu":
                 # The session still runs; the banner explains why captions may fall behind.
                 self.error.emit(CPU_NOTICE)
-            translator = Translator(settings, emit, self.error.emit)
+            if local_server is not None:
+                translator = Translator(settings, emit, self.error.emit, url_override=local_server.url)
+            else:
+                translator = Translator(settings, emit, self.error.emit)
             with self._draft_lock:
                 self._translator = translator
                 active = self._session_settings
@@ -198,9 +280,12 @@ class Controller(QObject):
                 translator.submit(caption, system_prompt=self._translation_prompt)
             separator = None
             if settings.vad_profile == MUSIC_VOCAL_VAD:
-                separator = load_music_separator(self.root, self.status.emit, self.stop_event.is_set)
-                if self.stop_event.is_set():
-                    return
+                if getattr(decoder, "has_worker_vocal", False):
+                    separator = WorkerVocalSeparator(decoder)
+                else:
+                    separator = load_music_separator(self.root, self.status.emit, self.stop_event.is_set)
+                    if self.stop_event.is_set():
+                        return
             self.pipeline = LivePipeline(settings, decoder, recognized, self.level.emit, realtime=file is None,
                                          detector=VoiceDetector(self.root / "vad/silero.onnx",
                                                                 settings.speech_confidence,
@@ -223,6 +308,10 @@ class Controller(QObject):
             self.status.emit("Finishing pending translations")
             if translator:
                 translator.close()
+            if local_server_thread is not None and local_server_thread.is_alive():
+                local_server_thread.join(timeout=15)
+            if local_server is not None:
+                local_server.close()
             if decoder:
                 decoder.close()
             self.pipeline = None

@@ -61,8 +61,55 @@ QWEN_FILES = {
     "Qwen3-ASR-1.7B-Q8_0.gguf": "58e22d0532d4eacaf034cfac17a6fed159f37c41390c710186783be439d1fc57",
     "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf": "46c1d533af3f354ceb37ce855dbceff7da7fa7cf1e6a523df3b13440bd164c0d",
 }
+BUILTIN_TRANSLATION_MODEL_ID = "gemma-4-e4b-uncensored-hauhaucs-aggressive"
+BUILTIN_TRANSLATION_E2B_MODEL_ID = "gemma-4-e2b-uncensored-hauhaucs-aggressive"
+GEMMA4_E4B_FILES = {
+    "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf":
+        "d0027dd3a9128d9323e9f282c8bf010a8526c46477584535991dc1a869b56e96",
+}
+GEMMA4_E2B_FILES = {
+    "Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q4_K_P.gguf":
+        "aa866c1e514468f3d0f33971679d63c11b7c9c47acddd1cc5785fc467e52c21d",
+}
+TRANSLATION_MODELS = (
+    Model(
+        BUILTIN_TRANSLATION_E2B_MODEL_ID,
+        "Gemma 4 E2B · Uncensored Q4_K_P (6 GB GPU)",
+        "HauhauCS/Gemma-4-E2B-Uncensored-HauhauCS-Aggressive",
+        "da8593c3e407afcd3e7da94ff2d69d77e2a28a48",
+        "llama-cuda",
+        (),
+        "Gemma",
+        "3.45 GB · Built-in translation",
+    ),
+    Model(
+        BUILTIN_TRANSLATION_MODEL_ID,
+        "Gemma 4 E4B · Uncensored Q4_K_M",
+        "HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive",
+        "45b6a334b4bcd1d7f37179df58b3b1d66a184e5d",
+        "llama-cuda",
+        (),
+        "Gemma",
+        "5.34 GB · Built-in translation",
+    ),
+)
+ALL_MODELS = (*MODELS, *TRANSLATION_MODELS)
 RUNTIME_TAG = "b12110"
 RUNTIME_SHA = "9732a5e48887ca54d0bfe4af4324dc85fd56cd8cda19b52df3542fa6ebe6874f"
+LLAMA_CUDA_ARCHIVES = {
+    "cuda-13.4": (
+        (f"llama-{RUNTIME_TAG}-bin-win-cuda-13.4-x64.zip",
+         "dc910a969190b5d42e189afd73117f6bbdd8dd8ed6586342c5e0b82cab62c673"),
+        ("cudart-llama-bin-win-cuda-13.4-x64.zip",
+         "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668"),
+    ),
+    "cuda-12.4": (
+        (f"llama-{RUNTIME_TAG}-bin-win-cuda-12.4-x64.zip",
+         "1ce755bc3a061889234048f88e33328e17971eaad73c4666cfeb26026b317fee"),
+        ("cudart-llama-bin-win-cuda-12.4-x64.zip",
+         "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"),
+    ),
+}
 VAD_REVISION = "066409f3d9db45a30d21dfcbf9147826ffdd7052"
 VAD_SHA = "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
 WORKER_VERSION = 3
@@ -104,7 +151,81 @@ def is_hash_verified(runtime, record):
 
 
 def by_id(model_id):
-    return next(m for m in MODELS if m.id == model_id)
+    return next(m for m in ALL_MODELS if m.id == model_id)
+
+
+def is_translation_model(model) -> bool:
+    model_id = model.id if isinstance(model, Model) else model
+    return any(m.id == model_id for m in TRANSLATION_MODELS)
+
+
+def cuda_driver_version() -> int:
+    """Return NVIDIA CUDA driver version (e.g. 13050 for CUDA 13.5), or 0 if unavailable."""
+    if sys.platform != "win32":
+        return 0
+    try:
+        import ctypes
+        lib = ctypes.WinDLL("nvcuda.dll")
+        if lib.cuInit(0) != 0:
+            return 0
+        count = ctypes.c_int(0)
+        if lib.cuDeviceGetCount(ctypes.byref(count)) != 0 or count.value <= 0:
+            return 0
+        version = ctypes.c_int(0)
+        if lib.cuDriverGetVersion(ctypes.byref(version)) != 0:
+            return 0
+        return int(version.value)
+    except (OSError, AttributeError):
+        return 0
+
+
+def llama_cuda_variant() -> str | None:
+    """Select the pinned llama.cpp CUDA variant matching the local NVIDIA driver, or None."""
+    version = cuda_driver_version()
+    if version >= 13000:
+        return "cuda-13.4"
+    if version >= 12040:
+        return "cuda-12.4"
+    return None
+
+
+def installed_llama_cuda_variant(root: Path) -> str | None:
+    """Return the recorded CUDA variant in runtimes/llama-cuda/variant.json, if valid."""
+    path = Path(root) / "runtimes/llama-cuda/variant.json"
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        variant = record.get("variant")
+        if record.get("tag") == RUNTIME_TAG and variant in LLAMA_CUDA_ARCHIVES:
+            return variant
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def translation_server_executable(root: Path) -> tuple[Path, str] | None:
+    """Return (llama-server.exe path, backend) preferring CUDA12/13 and falling back to Vulkan."""
+    root = Path(root)
+    cuda_exe = root / "runtimes/llama-cuda/llama-server.exe"
+    if llama_cuda_variant() is not None and cuda_exe.is_file() and not known_runtime_damage(root, "llama-cuda"):
+        return cuda_exe, "cuda"
+    vulkan_exe = root / "runtimes/llama/llama-server.exe"
+    if vulkan_exe.is_file() and not known_runtime_damage(root, "llama"):
+        return vulkan_exe, "vulkan"
+    return None
+
+
+def translation_model_path(root: Path, model_id: str) -> Path | None:
+    """Return the verified GGUF file path for a built-in translation model."""
+    folder = Path(root) / "models" / model_id
+    try:
+        record = json.loads((folder / "ready.json").read_text(encoding="utf-8"))
+        for name in record.get("files", ()):
+            candidate = folder / name
+            if name.endswith(".gguf") and candidate.is_file():
+                return candidate
+    except (OSError, ValueError, AttributeError):
+        pass
+    return next(folder.glob("*.gguf"), None) if folder.is_dir() else None
 
 
 @dataclass(frozen=True)
@@ -230,6 +351,14 @@ def cohere_worker_python() -> Path | None:
 def is_ready(root, model):
     folder = root / "models" / model.id
     receipt = folder / "ready.json"
+    if is_translation_model(model):
+        try:
+            record = json.loads(receipt.read_text(encoding="utf-8"))
+            if record["revision"] != model.revision or not all((folder / f).is_file() for f in record["files"]):
+                return False
+            return translation_server_executable(root) is not None
+        except (OSError, ValueError, KeyError):
+            return False
     if known_runtime_damage(root, model.runtime) or known_runtime_damage(root, "vad"):
         return False
     try:
@@ -282,11 +411,65 @@ def delete_model(root, model):
         shutil.rmtree(folder)
 
 
+def _extract_native_archive(archive: Path, runtime: Path, *, require_server: bool = False):
+    """Extract a zip safely into runtime, flattening any nested version directory."""
+    runtime.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as bundle:
+        for member in bundle.infolist():
+            destination = (runtime / member.filename).resolve()
+            if not destination.is_relative_to(runtime.resolve()):
+                raise RuntimeError("Unsafe runtime archive path")
+        bundle.extractall(runtime)
+    executable = next(runtime.rglob("llama-server.exe"), None)
+    if require_server and not executable:
+        raise RuntimeError("Runtime archive contains no llama-server.exe")
+    if executable and executable.parent != runtime:
+        for file in executable.parent.iterdir():
+            if file.is_file():
+                shutil.copy2(file, runtime / file.name)
+
+
+def install_llama_vulkan(root: Path, report=_ignore, cancel=lambda: False):
+    if sys.platform != "win32":
+        raise RuntimeError("The bundled local runtime requires Windows x64")
+    archive = root / "downloads" / f"llama-{RUNTIME_TAG}.zip"
+    download(f"https://github.com/ggml-org/llama.cpp/releases/download/{RUNTIME_TAG}/"
+             f"llama-{RUNTIME_TAG}-bin-win-vulkan-x64.zip", archive, RUNTIME_SHA, report, cancel)
+    report(task="Extracting", force=True)
+    _extract_native_archive(archive, root / "runtimes/llama", require_server=True)
+
+
+def install_llama_cuda(root: Path, report=_ignore, cancel=lambda: False, variant: str | None = None):
+    if sys.platform != "win32":
+        raise RuntimeError("The bundled CUDA runtime requires Windows x64")
+    selected = variant or llama_cuda_variant() or "cuda-12.4"
+    if selected not in LLAMA_CUDA_ARCHIVES:
+        raise ValueError(f"Unknown llama CUDA variant: {selected}")
+    runtime = root / "runtimes/llama-cuda"
+    archives = LLAMA_CUDA_ARCHIVES[selected]
+    downloaded = []
+    for index, (filename, expected_sha) in enumerate(archives, 1):
+        archive = root / "downloads" / filename
+        download(f"https://github.com/ggml-org/llama.cpp/releases/download/{RUNTIME_TAG}/{filename}",
+                 archive, expected_sha, report, cancel, f"{filename} ({index}/{len(archives)})")
+        downloaded.append(archive)
+    report(task="Extracting", force=True)
+    for index, archive in enumerate(downloaded):
+        _extract_native_archive(archive, runtime, require_server=(index == 0))
+    partial = runtime / "variant.json.tmp"
+    partial.write_text(json.dumps({"tag": RUNTIME_TAG, "variant": selected}), encoding="utf-8")
+    os.replace(partial, runtime / "variant.json")
+
+
 def _model_files(model, entries):
     if model.id == "cohere-transcribe-2":
         return dict(COHERE_GGUF_FILES)
     if model.id == "cohere-transcribe-2-nano":
         return dict(COHERE_NANO_GGUF_FILES)
+    if model.id == BUILTIN_TRANSLATION_MODEL_ID:
+        return dict(GEMMA4_E4B_FILES)
+    if model.id == BUILTIN_TRANSLATION_E2B_MODEL_ID:
+        return dict(GEMMA4_E2B_FILES)
     selected = {}
     for entry in entries:
         name = entry["rfilename"]
@@ -306,7 +489,35 @@ def _model_files(model, entries):
 
 
 def prepare(root, model, progress=lambda _: None, cancel=lambda: False):
-    """Four steps: voice detector, then runtime and weights (order depends on the runtime), then finishing."""
+    """Four steps: voice detector (or engine check), runtime and weights, then finishing."""
+    if is_translation_model(model):
+        variant = llama_cuda_variant()
+        engine_id = "llama-cuda" if variant is not None else "llama"
+        if known_runtime_damage(root, engine_id):
+            from koeha.models.engines import repair_engine
+            result = repair_engine(root, engine_id, progress, cancel)
+            if not result.healthy:
+                raise RuntimeError("Runtime needs attention in Settings → Engines & Frameworks")
+        _reporter(progress, 1, "Translation runtime")(task=engine_id, force=True)
+        report = _reporter(progress, 2, "Translation runtime")
+        if engine_id == "llama-cuda":
+            install_llama_cuda(root, report, cancel, variant=variant)
+        else:
+            install_llama_vulkan(root, report, cancel)
+        folder = root / "models" / model.id
+        folder.mkdir(parents=True, exist_ok=True)
+        selected = _model_files(model, [])
+        report = _reporter(progress, 3, "Model files")
+        for index, (name, digest) in enumerate(selected.items(), 1):
+            download(f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{name}",
+                     folder / name, digest, report, cancel, f"{name} ({index}/{len(selected)})")
+        if cancel():
+            raise InterruptedError("Model setup cancelled")
+        _reporter(progress, 4, "Finishing")(force=True)
+        record = {"revision": model.revision, "files": selected, "repo": model.repo}
+        (folder / "ready.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+        progress(Progress("Ready", fraction=1.0, step=SETUP_STEPS, steps=SETUP_STEPS))
+        return
     for runtime in (model.runtime, "vad"):
         if known_runtime_damage(root, runtime):
             from koeha.models.engines import repair_engine
@@ -319,29 +530,8 @@ def prepare(root, model, progress=lambda _: None, cancel=lambda: False):
     folder = root / "models" / model.id
     folder.mkdir(parents=True, exist_ok=True)
     if model.runtime == "llama":
-        if sys.platform != "win32":
-            raise RuntimeError("The bundled local runtime requires Windows x64")
         report = _reporter(progress, 2, "Recognition runtime")
-        archive = root / "downloads" / f"llama-{RUNTIME_TAG}.zip"
-        download(f"https://github.com/ggml-org/llama.cpp/releases/download/{RUNTIME_TAG}/"
-                 f"llama-{RUNTIME_TAG}-bin-win-vulkan-x64.zip", archive, RUNTIME_SHA, report, cancel)
-        report(task="Extracting", force=True)
-        runtime = root / "runtimes/llama"
-        runtime.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(archive) as bundle:
-            for member in bundle.infolist():
-                destination = (runtime / member.filename).resolve()
-                if not destination.is_relative_to(runtime.resolve()):
-                    raise RuntimeError("Unsafe runtime archive path")
-            bundle.extractall(runtime)
-        # Releases may wrap binaries in a version directory.
-        executable = next(runtime.rglob("llama-server.exe"), None)
-        if not executable:
-            raise RuntimeError("Runtime archive contains no llama-server.exe")
-        if executable.parent != runtime:
-            for file in executable.parent.iterdir():
-                if file.is_file():
-                    shutil.copy2(file, runtime / file.name)
+        install_llama_vulkan(root, report, cancel)
         selected = QWEN_FILES
     else:
         _reporter(progress, 2, "Model files")(task="Reading manifest", force=True)

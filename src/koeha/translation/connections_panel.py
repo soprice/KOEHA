@@ -19,11 +19,20 @@ from PySide6.QtWidgets import (
 )
 
 from koeha.core.i18n import tr
+from koeha.core.paths import data_root
+from koeha.models.catalog import (
+    BUILTIN_TRANSLATION_MODEL_ID,
+    TRANSLATION_MODELS,
+    by_id,
+    is_ready,
+    is_translation_model,
+)
 from koeha.translation.connection_profiles import (
     HTTP_WARNING,
     PROVIDERS,
     ConnectionProfile,
     base_url,
+    is_builtin_provider,
     uses_remote_http,
 )
 from koeha.translation.translator import get_key, list_models, request_error_message, save_key
@@ -54,10 +63,12 @@ class TranslationConnections(QWidget):
     profilesChanged = Signal()
     saveRequested = Signal()
     modelDiscoveryChanged = Signal(str, bool)
+    openModelsRequested = Signal(str)
     SERVER_DEFAULT = -0.01
 
-    def __init__(self, settings):
+    def __init__(self, settings, *, root=None):
         super().__init__()
+        self.root = root
         self.profiles = [replace(p) for p in settings.translation_profiles] or [ConnectionProfile(
             "default", "Default", url=settings.translation_url, model=settings.translation_model)]
         self.active_id = ""
@@ -205,22 +216,70 @@ class TranslationConnections(QWidget):
         self.provider.setCurrentIndex(self.provider.findData(profile.provider))
         self.endpoint.setText(profile.url)
         self.model.clear()
-        self.model.addItems(self.model_ids)
-        self.model.setEditText(profile.model)
+        if is_builtin_provider(profile.provider):
+            builtin_ids = tuple(m.id for m in TRANSLATION_MODELS)
+            self._models_by_profile[profile_id] = builtin_ids
+            self.model.addItems(builtin_ids)
+            self.model.setEditText(profile.model or BUILTIN_TRANSLATION_MODEL_ID)
+        else:
+            self.model.addItems(self.model_ids)
+            self.model.setEditText(profile.model)
         self.api_key.setText(self._keys[profile_id])
         for widget, value in ((self.temperature, profile.temperature), (self.top_p, profile.top_p)):
             widget.setValue(self.SERVER_DEFAULT if value is None else value)
         del blockers
         self._request_id += 1
+        self._apply_provider_mode(profile.provider)
         self._show_discovery()
         self.status.setText(tr("Unsaved profile changes") if profile_id in self._edited_keys
                             else self._key_errors.get(profile_id, ""))
         self._update_hint()
-        self.http_warning.setVisible(uses_remote_http(profile.url))
+        self.http_warning.setVisible(not is_builtin_provider(profile.provider) and uses_remote_http(profile.url))
+        self.refresh_builtin_status()
         self._refresh()
+
+    def _data_root(self):
+        return self.root if self.root is not None else data_root()
+
+    def builtin_model_status(self):
+        """Return (is_builtin, model_id, ready) for the active connection profile."""
+        if not is_builtin_provider(self.provider.currentData()):
+            return False, "", False
+        chosen = self.model.currentText().strip() or BUILTIN_TRANSLATION_MODEL_ID
+        ready = is_translation_model(chosen) and is_ready(self._data_root(), by_id(chosen))
+        return True, chosen, ready
+
+    def builtin_status_message(self) -> str:
+        builtin, chosen, ready = self.builtin_model_status()
+        if not builtin:
+            return ""
+        if ready:
+            return tr("Ready · built-in local")
+        size = by_id(chosen).size.split(" · ")[0] if is_translation_model(chosen) else "5.34 GB"
+        return tr("Not installed · {size} + runtime").format(size=size)
+
+    def refresh_builtin_status(self):
+        """Update status label and action button when using the built-in local translator."""
+        builtin, _, ready = self.builtin_model_status()
+        if not builtin:
+            self.load_button.setText(tr("Load models"))
+            return
+        self.load_button.setText(tr("Check status" if ready else "Go to Models"))
+        self._show_discovery(self.builtin_status_message())
+
+    def _apply_provider_mode(self, provider):
+        builtin = is_builtin_provider(provider)
+        self.endpoint.setEnabled(not builtin)
+        self.api_key.setEnabled(not builtin)
+        self.endpoint.setPlaceholderText(
+            tr("Managed automatically by KOEHA") if builtin else "http://127.0.0.1:1234/v1"
+        )
+        if not builtin:
+            self.load_button.setText(tr("Load models"))
 
     def _update_hint(self):
         hints = {
+            "builtin": "Runs locally inside KOEHA (CUDA/Vulkan, thinking off). Loads on Start and frees VRAM on Stop.",
             "custom": "Use an OpenAI-compatible server. API keys are stored in Windows Credential Manager.",
             "lmstudio": "Start the LM Studio server, then load models. Enter an API key if authentication is enabled.",
             "ollama": "Start Ollama and pull a chat model, then load the model list. API key is optional.",
@@ -235,8 +294,13 @@ class TranslationConnections(QWidget):
         if self.sender() in (self.endpoint, self.api_key):
             self._invalidate_model_list()
         self._stash()
-        self.http_warning.setVisible(uses_remote_http(self.endpoint.text()))
-        self.status.setText(tr("Unsaved profile changes"))
+        self.http_warning.setVisible(
+            not is_builtin_provider(self.provider.currentData()) and uses_remote_http(self.endpoint.text())
+        )
+        if self.sender() is self.model and is_builtin_provider(self.provider.currentData()):
+            self.refresh_builtin_status()
+        else:
+            self.status.setText(tr("Unsaved profile changes"))
         self._refresh()
 
     @property
@@ -259,6 +323,14 @@ class TranslationConnections(QWidget):
         self.model.clear()
         self.api_key.clear()
         self._invalidate_model_list()
+        self._apply_provider_mode(provider)
+        if is_builtin_provider(provider):
+            builtin_ids = tuple(m.id for m in TRANSLATION_MODELS)
+            self._models_by_profile[self.active_id] = builtin_ids
+            with QSignalBlocker(self.model):
+                self.model.clear()
+                self.model.addItems(builtin_ids)
+                self.model.setEditText(BUILTIN_TRANSLATION_MODEL_ID)
         if self.name.text().startswith(tr("New connection")):
             names = {p.name for p in self.profiles if p.id != self.active_id}
             name, suffix = title, 2
@@ -267,6 +339,7 @@ class TranslationConnections(QWidget):
             self.name.setText(name)
         self._update_hint()
         self._edited()
+        self.refresh_builtin_status()
 
     def new_profile(self):
         self._stash()
@@ -321,6 +394,22 @@ class TranslationConnections(QWidget):
 
     def load_models(self):
         if not self.load_button.isEnabled():
+            return
+        if is_builtin_provider(self.provider.currentData()):
+            builtin_ids = tuple(m.id for m in TRANSLATION_MODELS)
+            self._models_by_profile[self.active_id] = builtin_ids
+            selected = self.model.currentText().strip()
+            chosen = selected if selected in builtin_ids else BUILTIN_TRANSLATION_MODEL_ID
+            with QSignalBlocker(self.model):
+                self.model.clear()
+                self.model.addItems(builtin_ids)
+                self.model.setEditText(chosen)
+            self._stash()
+            self._refresh()
+            ready = is_translation_model(chosen) and is_ready(self._data_root(), by_id(chosen))
+            self.refresh_builtin_status()
+            if not ready:
+                self.openModelsRequested.emit(chosen)
             return
         try:
             url = base_url(self.endpoint.text(), self.provider.currentData())

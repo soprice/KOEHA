@@ -50,14 +50,27 @@ def wav(pcm):
     return output.getvalue()
 
 
+class WorkerVocalSeparator:
+    """Proxy delegating Kim Vocal 2 separation to the CUDA ASR worker's shared context."""
+
+    using_gpu = True
+
+    def __init__(self, recognizer):
+        self._recognizer = recognizer
+
+    def separate(self, pcm: bytes) -> bytes:
+        return self._recognizer.separate(pcm)
+
+
 class Recognizer:
     def __init__(self, root, model, language, context="", status=lambda _: None, cancel=lambda: False,
-                 *, transcript_mode="verbatim"):
+                 *, transcript_mode="verbatim", vocal_model=None):
         if model.languages and language not in model.languages and language != "auto":
             raise ValueError(f"{model.name} does not support {language}")
         self.process = None
         self.log = None
         self.log_lock = threading.Lock()
+        self._rpc_lock = threading.Lock()
         self.client = None
         self.model = model
         self.language = language
@@ -65,6 +78,7 @@ class Recognizer:
         self.cancel = cancel
         # "cuda" or "cpu" as reported by a Python worker; empty when the runtime chooses for itself.
         self.device = ""
+        self.has_worker_vocal = False
         self.decodes = 0
         self.latency_total = self.latency_max = self.rate_max = 0.0
         self.tokens_max = 0
@@ -88,10 +102,16 @@ class Recognizer:
                     popen_kwargs = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self.log, text=True, encoding="utf-8",
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    worker_env = None
                     if model.id.startswith("cohere-transcribe-2"):
                         command.append(transcript_mode)
                         if next(folder.glob("*.gguf"), None) is not None:
-                            popen_kwargs["env"] = apply_cohere_crispasr_env(use_gpu=True, env=os.environ.copy())
+                            worker_env = apply_cohere_crispasr_env(use_gpu=True, env=os.environ.copy())
+                    if vocal_model:
+                        worker_env = worker_env if worker_env is not None else os.environ.copy()
+                        worker_env["KOEHA_VOCAL_MODEL"] = str(vocal_model)
+                    if worker_env is not None:
+                        popen_kwargs["env"] = worker_env
                     self.process = external_popen(command, **popen_kwargs)
             if python is None:
                 self._start_server(root, folder)
@@ -103,7 +123,9 @@ class Recognizer:
                 if not answer.get("ready"):
                     raise RuntimeError(answer.get("error", "Worker did not become ready"))
                 self.device = str(answer.get("device") or "")
-                self._write_log(f"[ready] device={self.device or 'unknown'}\n")
+                self.has_worker_vocal = bool(answer.get("vocal_gpu"))
+                suffix = " vocal_gpu=1" if self.has_worker_vocal else ""
+                self._write_log(f"[ready] device={self.device or 'unknown'}{suffix}\n")
         except BaseException:
             self.close()
             raise
@@ -203,10 +225,23 @@ class Recognizer:
         fields.append(f"chars={len(text)}")
         self._write_log(f"[{purpose}] {' '.join(fields)}\n")
 
+    def separate(self, pcm: bytes) -> bytes:
+        """Run Kim Vocal 2 separation inside the shared CUDA worker process."""
+        if not self.has_worker_vocal:
+            raise RuntimeError("Worker vocal separator is not available")
+        with self._rpc_lock:
+            self.process.stdin.write(
+                json.dumps({"op": "separate", "pcm": base64.b64encode(pcm).decode("ascii")}) + "\n"
+            )
+            self.process.stdin.flush()
+            answer = self._answer()
+        return base64.b64decode(answer["pcm"])
+
     def _decode_worker(self, pcm):
-        self.process.stdin.write(json.dumps({"pcm": base64.b64encode(pcm).decode("ascii")}) + "\n")
-        self.process.stdin.flush()
-        answer = self._answer()
+        with self._rpc_lock:
+            self.process.stdin.write(json.dumps({"pcm": base64.b64encode(pcm).decode("ascii")}) + "\n")
+            self.process.stdin.flush()
+            answer = self._answer()
         return clean_music_hallucinations(answer["text"]), answer
 
     def _decode_server(self, pcm, *, allow_silence=False):

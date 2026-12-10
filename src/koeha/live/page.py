@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QSizePolicy,
@@ -25,7 +26,7 @@ from koeha.audio.media_sessions import edge_media_title
 from koeha.audio.segmentation import StableText
 from koeha.core.i18n import tr
 from koeha.core.settings import MUSIC_VOCAL_VAD, SPEECH_VAD
-from koeha.models.catalog import MODELS
+from koeha.models.catalog import MODELS, by_id, is_ready
 from koeha.translation.connection_profiles import HTTP_WARNING, uses_remote_http
 from koeha.ui.components import (
     ElidedLabel,
@@ -475,12 +476,43 @@ class LivePage:
                             else "Application audio requires Windows build 20348 or later.")
             return
         if self.save_settings():
+            settings = self.controller.settings
+            builtin_model = self.controller._builtin_translation_model(settings)
+            if (
+                builtin_model is not None
+                and is_ready(self.controller.root, by_id(settings.model))
+                and not is_ready(self.controller.root, builtin_model)
+            ):
+                if self._prompt_builtin_translation_download(builtin_model):
+                    self.show_model_download(builtin_model.id)
+                else:
+                    self.show_error(
+                        "Download the selected built-in translation model in Models before starting.",
+                        action_text="Go to Models",
+                        action=lambda mid=builtin_model.id: self.show_model_download(mid),
+                    )
+                return
             self.lines.clear()
             self.stability.clear()
             if by_app:
                 self.controller.start(application=application)
             else:
                 self.controller.start()
+
+    def _prompt_builtin_translation_download(self, model) -> bool:
+        """Inform the user that built-in translation needs an extra download and offer a warp to Models."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(tr("Additional model download required"))
+        box.setText(
+            tr("Built-in local translation requires downloading {model} ({size}) and its GPU runtime first.\n\n"
+               "Go to Models to download it now?").format(model=model.name, size=model.size.split(" · ")[0])
+        )
+        warp_button = box.addButton(tr("Go to Models"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(warp_button)
+        box.exec()
+        return box.clickedButton() is warp_button
 
     def show_setup(self, visible):
         self.input_controls.setVisible(visible)

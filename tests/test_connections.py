@@ -171,7 +171,7 @@ def test_credential_read_failure_cannot_clear_a_saved_key(app, monkeypatch):
     saved = []
     monkeypatch.setattr("koeha.translation.connections_panel.get_key", fail)
     monkeypatch.setattr("koeha.translation.connections_panel.save_key", lambda *args: saved.append(args))
-    editor = TranslationConnections(Settings())
+    editor = TranslationConnections(Settings(translation_profiles=[], translation_profile=""))
     with pytest.raises(ValueError, match="Re-enter"):
         editor.save_credentials()
     assert not saved
@@ -211,11 +211,12 @@ def test_returning_to_profile_retries_a_failed_credential_read(app, monkeypatch)
         raise RuntimeError("Credential store unavailable")
 
     monkeypatch.setattr("koeha.translation.connections_panel.get_key", unavailable)
-    editor = TranslationConnections(Settings())
+    legacy = Settings(translation_profiles=[], translation_profile="")
+    editor = TranslationConnections(legacy)
     try:
         editor.endpoint.setText("https://changed.test/v1")
         editor.new_profile()
-        original_url = Settings().translation_url
+        original_url = legacy.translation_url
         stored = {original_url: "legacy-secret"}
         monkeypatch.setattr("koeha.translation.connections_panel.get_key", stored.__getitem__)
         editor.select_profile("default")
@@ -285,6 +286,7 @@ def test_model_discovery_recovers_from_server_failures(studio, monkeypatch, fail
         return []
     monkeypatch.setattr("koeha.translation.connections_panel.list_models", discover)
     editor = studio.connections
+    editor.provider.setCurrentIndex(editor.provider.findData("custom"))
     editor.model.setEditText("keep-my-model")
     editor.load_models()
     for _ in range(100):
@@ -311,11 +313,13 @@ def test_live_model_selector_loads_and_remembers_each_profiles_models(studio, mo
 
     monkeypatch.setattr("koeha.translation.connections_panel.list_models", discover)
     editor = studio.connections
+    editor.provider.setCurrentIndex(editor.provider.findData("custom"))
     first_id = editor.active_id
     editor.endpoint.setText("http://192.168.1.2:1234/v1")
     editor.api_key.setText("first-key")
     editor.model.setEditText("first-chat")
     editor.new_profile()
+    editor.provider.setCurrentIndex(editor.provider.findData("custom"))
     second_id = editor.active_id
     editor.endpoint.setText("https://other.test/v1")
     editor.api_key.setText("second-key")
@@ -357,10 +361,12 @@ def test_model_discovery_is_async_and_ignores_stale_results(studio, monkeypatch)
         return ["stale-model"]
     monkeypatch.setattr("koeha.translation.connections_panel.list_models", discover)
     editor = studio.connections
+    editor.provider.setCurrentIndex(editor.provider.findData("custom"))
     editor.load_models()
     try:
         assert started.wait(1) and not editor.load_button.isEnabled()
         editor.new_profile()
+        editor.provider.setCurrentIndex(editor.provider.findData("custom"))
         editor.model.setEditText("keep-this")
     finally:
         release.set()
@@ -396,6 +402,7 @@ def test_saving_a_key_for_remote_http_shows_a_warning(studio, monkeypatch, save)
     saved = []
     monkeypatch.setattr("koeha.translation.connections_panel.save_key", lambda *args: saved.append(args))
     editor = studio.connections
+    editor.provider.setCurrentIndex(editor.provider.findData("custom"))
     assert "Translation API" in studio.settings_sections.titles
     editor.endpoint.setText("http://192.168.1.20:1234/v1")
     editor.api_key.setText("lan-secret")
@@ -405,7 +412,7 @@ def test_saving_a_key_for_remote_http_shows_a_warning(studio, monkeypatch, save)
     assert not studio.translation_http_warning.isHidden()
     assert getattr(studio, save)()
     assert not editor.http_warning.isHidden()
-    assert saved == [("profile:default", "lan-secret")]
+    assert saved == [("profile:builtin", "lan-secret")]
     assert "lan-secret" not in (studio.controller.root / "settings.json").read_text()
     assert studio.controller.settings.translation_url == "http://192.168.1.20:1234/v1"
 

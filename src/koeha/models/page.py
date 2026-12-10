@@ -1,5 +1,6 @@
 """The Models page: download, verify and repair models, with setup progress."""
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QMessageBox,
@@ -8,13 +9,17 @@ from PySide6.QtWidgets import (
 
 from koeha.core.i18n import tr
 from koeha.models.catalog import (
+    ALL_MODELS,
     MODELS,
+    TRANSLATION_MODELS,
     Progress,
     _size,
     by_id,
     has_model_files,
     is_ready,
+    is_translation_model,
     known_runtime_damage,
+    llama_cuda_variant,
     model_disk_bytes,
 )
 from koeha.ui.components import button, card, label
@@ -30,39 +35,68 @@ class ModelsPage:
     def build_models(self):
         page, layout = self.page("Models", "Download a model to use it. Downloads only start when you choose them.")
         self.model_delete_buttons = getattr(self, "model_delete_buttons", {})
-        for model in MODELS:
-            panel, content = card()
-            row = QHBoxLayout()
-            row.addWidget(label(model.name), 1)
-            delete_btn = button("Delete", lambda checked=False, mid=model.id: self.delete_model_action(mid), "stop")
-            delete_btn.setToolTip(tr("Delete the downloaded model files from this computer"))
-            delete_btn.hide()
-            row.addWidget(delete_btn)
-            action = button("Download", lambda checked=False, mid=model.id: self.model_action(mid), "primary")
-            action.setToolTip(tr("Download the model and its required runtime only when clicked"))
-            row.addWidget(action)
-            content.addLayout(row)
-            content.addWidget(label(f"{model.size}  ·  {model.license}  ·  Local recognition", "muted"))
-            content.addWidget(label(model.repo, "muted"))
-            state = label("Not installed", "muted")
-            content.addWidget(state)
-            bar = QProgressBar()
-            bar.setTextVisible(False)
-            bar.setAccessibleName(tr("Setup progress") + " · " + model.name)
-            bar.hide()
-            content.addWidget(bar)
-            self.model_controls[model.id] = (action, state, bar)
-            self.model_delete_buttons[model.id] = delete_btn
-            layout.addWidget(panel)
+        sections = (
+            ("Speech recognition", MODELS, "Local recognition"),
+            ("Built-in local translation", TRANSLATION_MODELS, "Built-in local translation"),
+        )
+        for heading, group, role_label in sections:
+            layout.addWidget(label(heading, "section"))
+            for model in group:
+                panel, content = card()
+                row = QHBoxLayout()
+                row.addWidget(label(model.name), 1)
+                delete_btn = button("Delete", lambda checked=False, mid=model.id: self.delete_model_action(mid), "stop")
+                delete_btn.setToolTip(tr("Delete the downloaded model files from this computer"))
+                delete_btn.hide()
+                row.addWidget(delete_btn)
+                action = button("Download", lambda checked=False, mid=model.id: self.model_action(mid), "primary")
+                action.setToolTip(tr("Download the model and its required runtime only when clicked"))
+                row.addWidget(action)
+                content.addLayout(row)
+                content.addWidget(label(f"{model.size}  ·  {model.license}  ·  {role_label}", "muted"))
+                content.addWidget(label(model.repo, "muted"))
+                state = label("Not installed", "muted")
+                content.addWidget(state)
+                bar = QProgressBar()
+                bar.setTextVisible(False)
+                bar.setAccessibleName(tr("Setup progress") + " · " + model.name)
+                bar.hide()
+                content.addWidget(bar)
+                self.model_controls[model.id] = (action, state, bar)
+                self.model_panels[model.id] = panel
+                self.model_delete_buttons[model.id] = delete_btn
+                layout.addWidget(panel)
         layout.addStretch()
         return page
+
+    def show_model_download(self, model_id=None):
+        """Jump straight to the Models page and scroll the target model card into view."""
+        self.navigate(1)
+        panel = getattr(self, "model_panels", {}).get(model_id)
+        if panel is None:
+            return
+        scroll_area = self.page_scrolls[1] if len(getattr(self, "page_scrolls", ())) > 1 else None
+        action = self.model_controls[model_id][0]
+
+        def focus_card():
+            if scroll_area is not None:
+                scroll_area.ensureWidgetVisible(panel, 0, 28)
+            action.setFocus()
+            fade_in(panel, start=0.55)
+
+        QTimer.singleShot(0, focus_card)
+
+    def _required_runtimes(self, model):
+        if is_translation_model(model):
+            return ("llama-cuda",) if llama_cuda_variant() is not None else ("llama",)
+        return (model.runtime, "vad")
 
     def model_action(self, model_id):
         if model_id in self.controller.jobs:
             self.controller.cancel(model_id)
         else:
             model = by_id(model_id)
-            broken = next((runtime for runtime in (model.runtime, "vad")
+            broken = next((runtime for runtime in self._required_runtimes(model)
                            if known_runtime_damage(self.controller.root, runtime)), None)
             if broken:
                 self.navigate(4)
@@ -87,7 +121,7 @@ class ModelsPage:
 
     def refresh_models(self):
         delete_buttons = getattr(self, "model_delete_buttons", {})
-        for model in MODELS:
+        for model in ALL_MODELS:
             action, state, _ = self.model_controls[model.id]
             delete_btn = delete_buttons.get(model.id)
             if model.id in self.controller.jobs:
@@ -96,7 +130,8 @@ class ModelsPage:
                 continue
             ready = is_ready(self.controller.root, model)
             has_files = ready or has_model_files(self.controller.root, model)
-            broken = any(known_runtime_damage(self.controller.root, runtime) for runtime in (model.runtime, "vad"))
+            broken = any(known_runtime_damage(self.controller.root, runtime)
+                         for runtime in self._required_runtimes(model))
             action.setText(tr("Repair runtime" if broken else "Verify / repair" if ready else "Download"))
             if delete_btn is not None:
                 delete_btn.setVisible(has_files)
@@ -105,6 +140,8 @@ class ModelsPage:
             if state.property("setup_message") is None:
                 state.setText(tr("Runtime needs repair" if broken else "Ready · local inference" if ready else "Not installed"))
         self._refresh_live_model_choices()
+        if hasattr(self, "connections"):
+            self.connections.refresh_builtin_status()
 
     def _refresh_live_model_choices(self):
         combo = getattr(self, "model", None)

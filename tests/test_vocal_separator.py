@@ -217,3 +217,102 @@ def test_live_pipeline_propagates_separator_failure_cleanly():
         pipe.run(iter([frame] * 60))
     assert pipe.stop.is_set()
     assert errors == ["separator failed"]
+
+
+def test_recognizer_routes_shared_worker_vocal_separation(tmp_path, monkeypatch):
+    import base64
+    import json
+    import queue
+
+    from koeha.models.catalog import by_id
+    from koeha.recognition.recognizer import Recognizer, WorkerVocalSeparator
+
+    raw_pcm = b"\x10\x00" * 1600
+    clean_pcm = b"\x20\x00" * 1600
+    captured_env = {}
+    requests = []
+
+    class FakeWorker:
+        def __init__(self):
+            self.lines = queue.Queue()
+            self.lines.put(json.dumps({"ready": True, "device": "cuda", "vocal_gpu": True}) + "\n")
+            self.stdin = self
+            self.stdout = iter(self.lines.get, None)
+
+        def write(self, line):
+            req = json.loads(line)
+            requests.append(req)
+            if req.get("op") == "separate":
+                self.lines.put(json.dumps({"pcm": base64.b64encode(clean_pcm).decode("ascii")}) + "\n")
+            else:
+                self.lines.put(json.dumps({"text": "テスト", "seconds": 0.05}) + "\n")
+
+        def flush(self):
+            pass
+
+        def poll(self):
+            return 0
+
+    fake = FakeWorker()
+
+    def fake_popen(cmd, **kwargs):
+        captured_env.update(kwargs.get("env") or {})
+        return fake
+
+    kim_path = tmp_path / "Kim_Vocal_2.onnx"
+    kim_path.write_bytes(b"fake-onnx")
+    monkeypatch.setattr("koeha.recognition.recognizer.is_ready", lambda *_: True)
+    monkeypatch.setattr("koeha.recognition.recognizer.external_popen", fake_popen)
+
+    decoder = Recognizer(tmp_path, by_id("whisper-large-v3"), "ja", vocal_model=kim_path)
+    try:
+        assert captured_env["KOEHA_VOCAL_MODEL"] == str(kim_path)
+        assert decoder.has_worker_vocal is True
+        sep = WorkerVocalSeparator(decoder)
+        assert sep.using_gpu is True
+        assert sep.separate(raw_pcm) == clean_pcm
+        assert decoder.decode(clean_pcm) == "テスト"
+    finally:
+        decoder.close()
+        fake.lines.put(None)
+
+    assert requests[0]["op"] == "separate"
+    assert "op" not in requests[1]
+
+
+def test_cuda_vocal_onnx_graph_parser_reads_nodes_weights_and_last_use(tmp_path):
+    from koeha.audio.vocal_cuda import load_onnx_graph
+
+    def varint(v: int) -> bytes:
+        out = bytearray()
+        while True:
+            b = v & 0x7F
+            v >>= 7
+            if v:
+                out.append(b | 0x80)
+            else:
+                out.append(b)
+                return bytes(out)
+
+    def fld_len(num: int, data: bytes) -> bytes:
+        return varint((num << 3) | 2) + varint(len(data)) + data
+
+    def fld_int(num: int, val: int) -> bytes:
+        return varint((num << 3) | 0) + varint(val)
+
+    # Minimal valid ONNX ModelProto: Relu(input) -> Add(h1, bias) -> output
+    bias = np.array([1.5, -0.5], dtype="<f4")
+    tensor = fld_int(1, 2) + fld_int(2, 1) + fld_len(8, b"bias") + fld_len(9, bias.tobytes())
+    node1 = fld_len(1, b"input") + fld_len(2, b"h1") + fld_len(4, b"Relu")
+    node2 = fld_len(1, b"h1") + fld_len(1, b"bias") + fld_len(2, b"output") + fld_len(4, b"Add")
+    in_vi = fld_len(1, b"input")
+    out_vi = fld_len(1, b"output")
+    graph = fld_len(1, node1) + fld_len(1, node2) + fld_len(5, tensor) + fld_len(11, in_vi) + fld_len(12, out_vi)
+    model_path = tmp_path / "mini.onnx"
+    model_path.write_bytes(fld_len(7, graph))
+
+    nodes, weights, last_use, inp, out = load_onnx_graph(model_path)
+    assert (inp, out) == ("input", "output")
+    assert [op for op, *_ in nodes] == ["Relu", "Add"]
+    np.testing.assert_allclose(weights["bias"], bias)
+    assert last_use == {"input": 0, "h1": 1}

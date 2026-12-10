@@ -212,6 +212,30 @@ THAI = {
     "Downloading PyTorch (about 2.6 GB)": "ดาวน์โหลด PyTorch (ประมาณ 2.6 GB)",
     "Installing model libraries": "ติดตั้งไลบรารีของโมเดล", "Checking runtime": "ตรวจสอบระบบประมวลผล",
     "Loading recognition model": "กำลังโหลดโมเดลถอดเสียง", "Warming up recognition model": "กำลังอุ่นเครื่องโมเดลถอดเสียง",
+    "Loading local translation model": "กำลังโหลดโมเดลแปลภาษาในเครื่อง",
+    "Translation runtime": "ระบบประมวลผลแปลภาษา",
+    "Speech recognition": "โมเดลถอดเสียงพูด",
+    "Built-in local translation": "โมเดลแปลภาษาในตัว (Local)",
+    "Built-in Local (KOEHA)": "โมเดลในตัวเครื่อง (KOEHA)",
+    "Managed automatically by KOEHA": "จัดการอัตโนมัติโดย KOEHA",
+    "Ready · built-in local": "พร้อมใช้งาน · โมเดลในตัว",
+    "Not installed · {size} + runtime": "ยังไม่ติดตั้ง · โหลดเพิ่ม {size} + runtime",
+    "Go to Models": "ไปหน้าโมเดล",
+    "Check status": "เช็กสถานะ",
+    "Additional model download required": "ต้องดาวน์โหลดโมเดลเพิ่มเติม",
+    "Built-in local translation requires downloading {model} ({size}) and its GPU runtime first.\n\n"
+    "Go to Models to download it now?":
+    "การแปลภาษาในเครื่อง (Built-in) ต้องดาวน์โหลดโมเดล {model} ({size}) และระบบประมวลผล GPU เพิ่มเติมก่อน\n\n"
+    "ต้องการไปหน้าโมเดลเพื่อดาวน์โหลดตอนนี้เลยไหม?",
+    "Download in Models first": "กรุณาดาวน์โหลดในหน้าโมเดลก่อน",
+    "Runs locally inside KOEHA (CUDA/Vulkan, thinking off). Loads on Start and frees VRAM on Stop.":
+    "รันในเครื่องผ่าน KOEHA โดยตรง (CUDA/Vulkan, ปิดโหมดคิด) โหลดเมื่อเริ่มและคืน VRAM ทันทีเมื่อหยุด",
+    "Download the selected built-in translation model in Models before starting.":
+    "กรุณาดาวน์โหลดโมเดลแปลภาษาในตัวที่เลือกไว้ในหน้าโมเดลก่อนเริ่ม",
+    "Built-in translation · GPU acceleration with NVIDIA CUDA":
+    "แปลภาษาในตัว · เร่งความเร็วด้วย NVIDIA CUDA",
+    "Qwen3 ASR & fallback translation · GPU acceleration with Vulkan":
+    "Qwen3 ASR และแปลภาษาสำรอง · เร่งความเร็วด้วย Vulkan",
     "Downloading vocal separator (Kim Vocal 2)": "กำลังดาวน์โหลดตัวแยกเสียงร้อง (Kim Vocal 2)",
     "Loading vocal separator (Kim Vocal 2)": "กำลังโหลดตัวแยกเสียงร้อง (Kim Vocal 2)",
     "Listening": "กำลังฟัง", "Transcribing file": "กำลังถอดเสียงจากไฟล์",

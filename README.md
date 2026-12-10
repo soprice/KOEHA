@@ -36,14 +36,16 @@
 | :--- | :--- |
 | **Live transcription** | Capture system playback, a running desktop application, or a microphone and recognize speech locally. |
 | **Two delivery modes** | See revisable text in Live Preview or output completed segments in Finalized Chunks. |
-| **Optional translation** | Save connection profiles for LM Studio, Ollama, or an OpenAI-compatible API. Choose an independent translation style and add scene context or a glossary. |
+| **Music/Vocal separation** | Opt-in singing mode isolates vocals with Kim Vocal 2 (shared PyTorch CUDA FP16 with ONNX DirectML/CPU fallback). |
+| **Built-in & API translation** | Translate locally out of the box with built-in Gemma 4 E4B or E2B (`llama.cpp` CUDA/Vulkan, thinking off, VRAM freed on Stop), or save profiles for LM Studio, Ollama, and OpenAI-compatible APIs. |
 | **FloaSub floating subtitles** | Show finalized subtitles and live drafts in Smart Dual, or select an ordered or instant single-slot flow. Customize the appearance of the movable overlay. |
 | **Sessions & exports** | Keep local transcript history and export TXT, JSON, SRT, or VTT. |
 | **English & Thai** | Choose either interface language and switch between Side by side, Stacked, and Original only transcript layouts. |
 
-Speech recognition runs on your computer after model setup. Translation is optional;
-when enabled, recognized text is sent to the API you configure. A local API can keep
-translation on the computer too.
+Speech recognition runs on your computer after model setup. Translation is optional:
+the default **Built-in Local (KOEHA)** profile keeps translation 100% local via a managed
+`llama.cpp` server, or you can point a connection profile at LM Studio, Ollama, or any
+remote OpenAI-compatible API.
 
 ## Quick start
 
@@ -82,11 +84,14 @@ application dependencies and launch the studio.
 
 ### Download a model
 
-Open **Models**, choose a recognizer, and click **Download**. KOEHA downloads
-the weights and installs the required runtime only after you click. Opening the
-app, selecting a model, or starting Live never downloads a missing model automatically.
-Wait for **Ready** before starting. Models are listed alphabetically in this page
-and in the Live model selector.
+Open **Models**, choose a speech recognition model (and optionally a built-in local
+translation model), and click **Download**. KOEHA downloads the weights and installs the
+required runtime only after you click. Opening the app, selecting a model, or starting
+Live never downloads a missing model automatically—if a selected built-in model is not
+installed yet, KOEHA prompts and offers a one-click **Go to Models** button to jump
+straight to its download card. Wait for **Ready** before starting. Recognition models are
+listed alphabetically in **Models** and filtered to ready installed models in the Live
+selector.
 
 ### Start a session
 
@@ -97,14 +102,17 @@ and in the Live model selector.
    Controls, its title appears next to **Microsoft Edge** in the picker. Application audio
    requires Windows build 20348 or later.
 2. Select **Live Preview** or **Finalized Chunks**. Adjust timing under **Settings → Recognition**.
-3. To translate, create a connection profile in **Settings → Translation API**. In **Live → Setup**, select the profile and target language, then click **Load models** to choose a model from that server. Choose a translation style below Setup.
+3. To translate, choose a target language in **Live → Setup**. Fresh installs default to
+   **Built-in Local (KOEHA)** (Gemma 4 E4B, or switch to Gemma 4 E2B for 6 GB GPUs); or
+   create external profiles in **Settings → Translation API** and click **Load models**.
+   Choose a translation style below Setup.
 4. Click **Start Live**. Use **Floating captions** to open the overlay and **Sessions** to view saved transcripts.
 
 Press `Ctrl+Enter` to start or stop live transcription and `Ctrl+B` to toggle the sidebar.
 
 ### Recognition profiles and continuous playback
 
-In **Live → Setup → Recognition**, choose **Speech (dialogue)** (default) or **Music/Vocal (singing)**. Music/Vocal is opt-in and may produce captions for instrumental passages. System-audio loopback now finalizes an active caption when playback pauses, even if the device stops delivering audio; on resume a new caption begins. In sentence mode, the effective hard ceiling remains **6 seconds** (shorter saved limits still apply). The existing **300 ms** context overlap remains enabled to protect words at boundaries. Results can vary with accompanying music; compare both profiles for your recording.
+In **Live → Setup → Recognition**, choose **Speech (dialogue)** (default) or **Music/Vocal (singing)**. Music/Vocal uses **Kim Vocal 2** (UVR MDX-Net) to separate singing vocals from background music before ASR. On NVIDIA GPUs with Python ASR workers (Cohere / Whisper), Kim Vocal 2 runs on **PyTorch CUDA FP16** (with FP32 BatchNorm) inside the shared CUDA worker process—reducing VRAM overhead by over 1 GiB compared to a separate DirectML session—while falling back cleanly to ONNX Runtime DirectML/CPU (or a lightweight vocal bandpass EQ if offline). System-audio loopback finalizes an active caption when playback pauses, even if the device stops delivering audio; on resume a new caption begins. In sentence mode, the effective hard ceiling remains **6 seconds** (shorter saved limits still apply) with **300 ms** context overlap to protect words at boundaries. Music/Vocal is opt-in and may still produce captions on strong instrumental passages; compare both profiles for your audio.
 
 ## Delivery modes
 
@@ -125,8 +133,9 @@ menu becomes a selector above the content.
 In **Settings → Engines & Frameworks**, use **Check** to inspect an installed engine
 without downloading anything. The report names missing, damaged or mismatched
 packages and files. Python engines are checked against pinned package versions and
-the hashes in their installed file records; llama.cpp is checked against its pinned
-runtime archive. Full checks can take several minutes and can be cancelled.
+the hashes in their installed file records; `llama.cpp · CUDA` (auto-selected CUDA 13.4
+or 12.4 for built-in translation) and `llama.cpp · Vulkan` are checked against their
+pinned runtime archives. Full checks can take several minutes and can be cancelled.
 
 Use **Repair** after reviewing the results. Repair checks again, replaces only the
 affected Python packages or native files, and checks the result. If a runtime is
@@ -141,15 +150,17 @@ automatically.
 
 ## Translation connections
 
-In **Settings → Translation API**, click **New profile**, give it a name,
-and choose a provider. KOEHA fills in the local server URL; you can change it for
-a server on another computer.
+Fresh installs start with the **Built-in Local (KOEHA)** profile ready to select. In
+**Settings → Translation API**, you can also click **New profile**, give it a name,
+and choose an external provider. KOEHA fills in the local server URL; you can change it
+for a server on another computer.
 
-| Provider | Default base URL |
-| :--- | :--- |
-| LM Studio | `http://127.0.0.1:1234/v1` |
-| Ollama | `http://127.0.0.1:11434/v1` |
-| OpenAI-compatible API | Your server's compatible API base URL |
+| Provider | Default base URL | Notes |
+| :--- | :--- | :--- |
+| **Built-in Local (KOEHA)** *(default)* | Managed automatically (`127.0.0.1`, ephemeral port) | Starts a local `llama.cpp` server (CUDA primary, Vulkan fallback) in parallel with ASR, disables thinking (`--reasoning off --reasoning-budget 0`), omits unused `mmproj` weights, pre-warms the system prompt, and terminates on **Stop** to release GPU VRAM immediately. |
+| LM Studio | `http://127.0.0.1:1234/v1` | Start the LM Studio server, then click **Load models**. |
+| Ollama | `http://127.0.0.1:11434/v1` | Start Ollama and pull a chat model, then click **Load models**. |
+| OpenAI-compatible API | Your server's compatible API base URL | Works with local or remote OpenAI-compatible endpoints. |
 
 Start the server and load or download a chat model, then click **Load models**.
 Choose a model from the list or type its exact ID. Enter an API key if your server
@@ -229,37 +240,40 @@ See the [FloaSub guide](docs/FLOASUB.md) and the [caption appearance guide](docs
 
 ## Recognition models
 
-| Model | Runtime | Language notes |
-| :--- | :--- | :--- |
-| **Fun-ASR-Nano-2512** | Isolated Transformers environment | Chinese, English, and Japanese. |
-| **Nemotron 3.5 ASR Streaming · 0.6B** | Isolated Transformers environment | Language support follows the model's published configuration. |
-| **Parakeet TDT-CTC · 0.6B JA** | Isolated NeMo environment | Japanese. |
-| **Qwen3 ASR · 1.7B** | Local Vulkan runtime | Multilingual; select the spoken language or automatic detection. |
-| **Whisper Large v3** | Isolated Transformers environment | Multilingual transcription, including automatic language detection. |
-| **Whisper Large v3 Turbo** | Isolated Transformers environment | Multilingual transcription, including automatic language detection. |
+| Model | Runtime | Download size | Language notes |
+| :--- | :--- | :---: | :--- |
+| **Cohere Transcribe 2 · 2B** | CrispASR CUDA GGUF (`Q8_0`) | 2.31 GB | 14 languages including `ja`, `en`, `ko`, `zh`, `vi`, plus automatic detection. |
+| **Cohere Transcribe 2 Nano · 450M** | CrispASR CUDA GGUF (`Q8_0`) | 0.50 GB | Lightweight 14-language model ideal for 6 GB GPUs. |
+| **Qwen3 ASR · 1.7B** | Local `llama.cpp` Vulkan runtime | 2.52 GB | Multilingual; select the spoken language or automatic detection. |
+| **Whisper Large v3** | Isolated Transformers · PyTorch CUDA | 3.09 GB + runtime | Multilingual with CUDA Graph acceleration and anti-hallucination guard. |
+| **Whisper Large v3 Turbo** | Isolated Transformers · PyTorch CUDA | 1.62 GB + runtime | Faster Whisper variant with CUDA Graph acceleration. |
 
-Model downloads use pinned revisions. Python inference environments are separate
-from the desktop environment. Qwen requires a working Vulkan driver; Python models
-use CUDA when available and otherwise run on CPU.
+## Built-in local translation models
+
+| Model | Runtime | Download size | Typical VRAM | Notes |
+| :--- | :--- | :---: | :---: | :--- |
+| **Gemma 4 E4B · Uncensored Q4_K_M** *(default)* | `llama.cpp` CUDA / Vulkan fallback | 5.34 GB | ~3.4 GiB | Text-only GGUF (no `mmproj`), thinking disabled, PLE kept in system RAM; fits ≤ 8 GB total GPU VRAM alongside Cohere 2B + shared CUDA FP16 Kim Vocal 2. |
+| **Gemma 4 E2B · Uncensored Q4_K_P (6 GB GPU)** | `llama.cpp` CUDA / Vulkan fallback | 3.45 GB | ~2.0 GiB | Compact uncensored variant tailored for 6 GB GPUs (e.g. RTX 2060 / 3060 Laptop / 4050 Laptop). |
+
+Model downloads use pinned revisions and SHA256 verification. Python inference
+environments are separate from the desktop environment. Built-in translation prefers
+NVIDIA CUDA (`llama.cpp · CUDA` 13.4/12.4 with `q8_0` KV cache) and falls back to
+Vulkan (`f16` KV cache) on non-CUDA GPUs.
 
 The Whisper entries use [Large v3](https://huggingface.co/openai/whisper-large-v3)
-and [Large v3 Turbo](https://huggingface.co/openai/whisper-large-v3-turbo). Their
-selected checkpoints are about 3.09 GB and 1.62 GB, respectively, plus the shared
-inference runtime. Each download includes only one checkpoint format. Both work
-with Live Preview and Finalized Chunks; translation still uses the selected
-translation connection profile.
+and [Large v3 Turbo](https://huggingface.co/openai/whisper-large-v3-turbo). Each
+download includes only one checkpoint format. Both work with Live Preview and
+Finalized Chunks; translation uses the selected translation connection profile.
 
 See **[validation results](docs/VALIDATION.md)** for the tested environment,
 real-model checks, and the limits of that validation.
 
 > [!NOTE]
-> **Known issues under investigation (singing & musical audio)**
+> **Notes on singing & musical audio**
 >
-> - **Inconsistent VAD on singing vocals** – Silero VAD may fail to distinguish vocals backed by accompaniment or sustained notes from background noise, causing parts of the singing to be dropped before reaching ASR.
-> - **Segmentation is not suited for music** – Audio segmentation relies on speech pause timing and fixed duration limits, often cutting vocals mid-word or mid-phrase.
-> - **Instrumental accompaniment interferes with recognition** – Musical instruments overlap with vocal frequency bands, causing the model to misrecognize words, skip lyrics, or hallucinate text that was not sung.
-> - **ASR models are not designed specifically for singing** – Whisper, Qwen3-ASR, and the other models in KOEHA focus on spoken speech and can struggle with pitch glides, sustained notes, tempo changes, and melody-driven pronunciation.
-> - **No vocal separation** – Mixed audio is sent directly to ASR without isolating vocals from background accompaniment prior to transcription.
+> - **Vocal separation is built in for Music/Vocal mode** – Kim Vocal 2 (UVR MDX-Net) isolates singing vocals before ASR, significantly improving lyric clarity over loud accompaniment.
+> - **Singing still differs from normal speech** – Extreme vibrato, pitch glides, sustained notes, or overlapping chorus vocals can still reduce ASR accuracy compared to spoken dialogue, and strong instrumental solos may occasionally trigger captions.
+> - **Hardware tip** – Pairing **Cohere Transcribe 2** + **Music/Vocal (shared CUDA FP16 Kim Vocal 2)** + **Built-in Gemma 4 E4B** uses ~6.4–6.8 GiB of model VRAM (~7.6–7.9 GiB total GPU memory) and releases all VRAM when you click **Stop**. On 6 GB GPUs, switch to **Gemma 4 E2B** and/or **Cohere Transcribe 2 Nano**.
 
 ## Screenshots
 
@@ -301,7 +315,8 @@ Change the interface language in **Settings**, save, and restart KOEHA to apply 
 Prepare a model or transcribe a file without opening the desktop:
 
 ```powershell
-uv run koeha --prepare qwen3-asr
+uv run koeha --prepare cohere-transcribe-2
+uv run koeha --prepare gemma-4-e4b-uncensored-hauhaucs-aggressive
 uv run koeha --transcribe sample.wav --mode chunk --output captions.srt
 ```
 

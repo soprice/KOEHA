@@ -90,17 +90,24 @@ class ElidedLabel(QLabel):
 
 
 class Banner(QFrame):
-    """Error message with a way out: selectable text plus a dismiss button."""
+    """Error message with a way out: selectable text, optional action button, and a dismiss button."""
 
     def __init__(self):
         super().__init__()
         self.setObjectName("banner")
+        self._action_callback = None
         row = QHBoxLayout(self)
         row.setContentsMargins(16, 8, 8, 8)
+        row.setSpacing(8)
         self.message = QLabel()
         self.message.setWordWrap(True)
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.message.setTextFormat(Qt.TextFormat.PlainText)
+        self.action = QPushButton()
+        self.action.setObjectName("primary")
+        self.action.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.action.clicked.connect(self._run_action)
+        self.action.hide()
         close = QPushButton("✕")
         close.setObjectName("bannerClose")
         close.setFixedSize(28, 28)
@@ -108,8 +115,24 @@ class Banner(QFrame):
         close.setAccessibleName(tr("Dismiss message"))
         close.clicked.connect(self.hide)
         row.addWidget(self.message, 1)
+        row.addWidget(self.action, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(close, 0, Qt.AlignmentFlag.AlignTop)
         self.hide()
+
+    def _run_action(self):
+        callback = self._action_callback
+        self.hide()
+        if callback is not None:
+            callback()
+
+    def setAction(self, text, callback):
+        self._action_callback = callback
+        self.action.setText(tr(text))
+        self.action.show()
+
+    def clearAction(self):
+        self._action_callback = None
+        self.action.hide()
 
     def setText(self, text):
         self.message.setText(text)
