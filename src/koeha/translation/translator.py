@@ -7,6 +7,7 @@ from dataclasses import replace
 import httpx
 import keyring
 
+from koeha.core.languages import LANGUAGE_NAMES
 from koeha.translation.connection_profiles import base_url, is_loopback_url
 from koeha.translation.prompt_profiles import (
     subtitle_request_instruction,
@@ -37,6 +38,12 @@ _TARGET_SCRIPT_RE = {
     "ja": re.compile(r"[\u3040-\u30FF\u4E00-\u9FFF]"),
     "ko": re.compile(r"[\uAC00-\uD7AF]"),
     "zh": re.compile(r"[\u4E00-\u9FFF]"),
+    "zh-TW": re.compile(r"[\u4E00-\u9FFF]"),
+    "ar": re.compile(r"[\u0600-\u06FF]"),
+    "el": re.compile(r"[\u0370-\u03FF]"),
+    "hi": re.compile(r"[\u0900-\u097F]"),
+    "ru": re.compile(r"[\u0400-\u04FF]"),
+    "uk": re.compile(r"[\u0400-\u04FF]"),
 }
 _LATIN_WORDS_RE = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
 _ENGLISH_FUNCTION_WORDS = frozenset({
@@ -54,6 +61,12 @@ _RETRY_LANGUAGE_NAMES = {
     "ja": "Japanese (日本語)",
     "ko": "Korean (한국어)",
     "zh": "Chinese (中文)",
+    "zh-TW": "Traditional Chinese (繁體中文)",
+    "ar": "Arabic (العربية)",
+    "el": "Greek (Ελληνικά)",
+    "hi": "Hindi (हिन्दी)",
+    "ru": "Russian (Русский)",
+    "uk": "Ukrainian (Українська)",
 }
 
 
@@ -323,7 +336,10 @@ class Translator:
             if needs_language_retry(prepared, text, self.settings.target):
                 if not caption.final:
                     return  # Drop wrong-language live previews instead of flashing English.
-                lang_name = _RETRY_LANGUAGE_NAMES.get(self.settings.target, self.settings.target)
+                lang_name = _RETRY_LANGUAGE_NAMES.get(
+                    self.settings.target,
+                    LANGUAGE_NAMES.get(self.settings.target, self.settings.target),
+                )
                 retry_messages = messages[:-1] + [{
                     "role": "user",
                     "content": f"Translate strictly into {lang_name} ONLY (no English translation):\n{prepared}",

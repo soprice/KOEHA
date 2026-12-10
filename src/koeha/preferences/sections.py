@@ -1,6 +1,15 @@
 """Category navigation that collapses to a selector in narrow desktop windows."""
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import QHBoxLayout, QListWidget, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QScrollArea,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from koeha.core.i18n import tr
 from koeha.ui.widgets import ElidedComboBox
@@ -12,17 +21,34 @@ class SettingsSections(QWidget):
         self.titles = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
         self.selector = ElidedComboBox()
         self.selector.setAccessibleName(tr("Settings category"))
+        self.selector.hide()
         layout.addWidget(self.selector)
         row = QHBoxLayout()
-        row.setSpacing(10)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(14)
+
+        self.menu_rail = QFrame()
+        self.menu_rail.setObjectName("card")
+        self.menu_rail.setFixedWidth(188)
+        rail_layout = QVBoxLayout(self.menu_rail)
+        rail_layout.setContentsMargins(8, 10, 8, 10)
+        rail_layout.setSpacing(6)
+        rail_header = QLabel(tr("CATEGORIES"))
+        rail_header.setObjectName("section")
+        rail_header.setContentsMargins(8, 2, 8, 4)
+        rail_layout.addWidget(rail_header)
+
         self.menu = QListWidget()
         self.menu.setObjectName("settingsMenu")
         self.menu.setAccessibleName(tr("Settings category"))
-        self.menu.setFixedWidth(172)
+        self.menu.setSpacing(2)
         self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        row.addWidget(self.menu)
+        rail_layout.addWidget(self.menu, 1)
+
+        row.addWidget(self.menu_rail)
         self.pages = QStackedWidget()
         row.addWidget(self.pages, 1)
         layout.addLayout(row, 1)
@@ -32,6 +58,7 @@ class SettingsSections(QWidget):
     def add_section(self, title, widget, *, footer=None):
         self.titles.append(title)
         area = QScrollArea()
+        area.setFrameShape(QFrame.Shape.NoFrame)
         area.setWidgetResizable(True)
         area.setWidget(widget)
         if footer is None:
@@ -63,6 +90,7 @@ class SettingsSections(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        compact = self.width() < 900
+        compact = self.width() < 860
+        self.menu_rail.setVisible(not compact)
         self.menu.setVisible(not compact)
         self.selector.setVisible(compact)

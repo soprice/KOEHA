@@ -185,3 +185,216 @@ def test_selected_prompt_is_sent_as_system_and_is_frozen_for_the_session(monkeyp
     assert payloads[0]["model"] == "local"
     next_settings = replace(settings, prompt_profile="default", prompt_profiles=Settings().prompt_profiles)
     assert translation_instruction(next_settings).startswith("Translate spoken dialogue into Thai.")
+
+
+def test_prompt_profile_pinned_backward_compatible_json(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({
+        "prompt_profile": "legacy",
+        "prompt_profiles": [
+            {"id": "legacy", "name": "Legacy", "system_prompt": "Translate {target_language}."},
+            {"id": "fav", "name": "Favorite", "system_prompt": "Keep natural.", "pinned": True},
+        ],
+    }), encoding="utf-8")
+    loaded = Settings.load(path)
+    assert loaded.prompt_profiles[0].pinned is False
+    assert loaded.prompt_profiles[1].pinned is True
+    loaded.save(path)
+    reloaded = Settings.load(path)
+    assert [p.pinned for p in reloaded.prompt_profiles] == [False, True]
+
+
+def test_prompt_library_search_20_plus_profiles_keeps_active_selection(app):
+    from PySide6.QtCore import Qt
+
+    from koeha.translation.prompt_profiles_panel import PromptProfiles
+
+    profiles = [
+        PromptProfile(
+            id=f"p{i}",
+            name=f"Style {i:02d}" if i != 14 else "Acoustic Live",
+            system_prompt=f"Prompt {i}",
+            context="Concert singing stream" if i == 7 else f"Context {i}",
+            glossary="勇者 = ผู้กล้า" if i == 19 else f"Term{i} = Val{i}",
+            pinned=(i == 18),
+        )
+        for i in range(22)
+    ]
+    editor = PromptProfiles(Settings(prompt_profile="p0", prompt_profiles=profiles))
+    try:
+        assert editor.count_badge.text() == "22"
+        assert editor.profile_list.count() == 22
+        assert editor.profile_list.item(0).data(Qt.ItemDataRole.UserRole) == "p18"
+        assert editor.profile_list.item(0).text().startswith("★ ")
+
+        # Search by name while active profile p0 does not match: active_id and editor stay intact.
+        editor.search_input.setText("Acoustic")
+        assert editor.profile_list.count() == 1
+        assert editor.profile_list.item(0).data(Qt.ItemDataRole.UserRole) == "p14"
+        assert editor.count_badge.text() == "1/22"
+        assert editor.active_id == "p0"
+        assert editor.name.text() == "Style 00"
+        assert editor.prompt.toPlainText() == "Prompt 0"
+
+        # Search by context and glossary.
+        editor.search_input.setText("Concert")
+        assert [editor.profile_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(editor.profile_list.count())] == ["p7"]
+        editor.search_input.setText("ผู้กล้า")
+        assert [editor.profile_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(editor.profile_list.count())] == ["p19"]
+
+        # Selecting a filtered result switches active_id cleanly.
+        editor.profile_list.setCurrentRow(0)
+        assert editor.active_id == "p19"
+        assert editor.name.text() == "Style 19"
+
+        # Empty search shows zero items and empty hint without losing selection.
+        editor.search_input.setText("nonexistent-query")
+        assert editor.profile_list.count() == 0
+        assert not editor.empty_search_label.isHidden()
+        assert editor.active_id == "p19"
+
+        editor.search_input.clear()
+        assert editor.profile_list.count() == 22
+        assert editor.empty_search_label.isHidden()
+        assert editor.count_badge.text() == "22"
+    finally:
+        editor.close()
+        editor.deleteLater()
+
+
+def test_prompt_library_pin_sorting_and_persistence(studio):
+    from PySide6.QtCore import Qt
+
+    editor = studio.prompt_profiles
+    editor.select_profile("subtitles")
+    assert not editor.pin_button.isChecked()
+    editor.pin_button.click()
+    assert editor.pin_button.isChecked()
+    assert editor.profile_list.item(0).data(Qt.ItemDataRole.UserRole) == "subtitles"
+    assert editor.profile_list.item(0).text().startswith("★ ")
+    assert "Unsaved" in editor.status.text()
+
+    editor.select_profile("lyrics")
+    editor.pin_button.click()
+    top_two = [
+        editor.profile_list.item(0).data(Qt.ItemDataRole.UserRole),
+        editor.profile_list.item(1).data(Qt.ItemDataRole.UserRole),
+    ]
+    assert top_two == ["subtitles", "lyrics"]
+
+    editor.save_button.click()
+    stored = Settings.load(studio.controller.root / "settings.json")
+    assert {p.id: p.pinned for p in stored.prompt_profiles}["subtitles"] is True
+    assert {p.id: p.pinned for p in stored.prompt_profiles}["lyrics"] is True
+
+    reopened = MainWindow(Controller())
+    try:
+        reopened_editor = reopened.prompt_profiles
+        assert reopened_editor.active_id == "lyrics"
+        assert reopened_editor.pin_button.isChecked()
+        assert reopened_editor.profile_list.item(0).data(Qt.ItemDataRole.UserRole) == "subtitles"
+        assert reopened_editor.profile_list.item(1).data(Qt.ItemDataRole.UserRole) == "lyrics"
+        # Unpinning removes star and moves back below pinned items.
+        reopened_editor.pin_button.click()
+        assert not reopened_editor.pin_button.isChecked()
+        assert reopened_editor.profile_list.item(0).data(Qt.ItemDataRole.UserRole) == "subtitles"
+        assert not any(
+            reopened_editor.profile_list.item(i).data(Qt.ItemDataRole.UserRole) == "lyrics"
+            and reopened_editor.profile_list.item(i).text().startswith("★ ")
+            for i in range(reopened_editor.profile_list.count())
+        )
+    finally:
+        reopened.close()
+        reopened.deleteLater()
+
+
+def test_duplicate_profile_and_variable_chip_insertion(studio):
+    editor = studio.prompt_profiles
+    editor.select_profile("natural")
+    editor.pin_button.click()
+    editor.context.setPlainText("Stage banter")
+    editor.glossary.setPlainText("A = B")
+    editor.duplicate_button.click()
+
+    first_copy_id = editor.active_id
+    assert first_copy_id != "natural"
+    assert editor.name.text() == "Natural dialogue (copy)"
+    assert editor.context.toPlainText() == "Stage banter"
+    assert editor.glossary.toPlainText() == "A = B"
+    assert not editor.pin_button.isChecked()
+
+    # Duplicating the original again creates a distinct unique name.
+    editor.select_profile("natural")
+    editor.duplicate_button.click()
+    assert editor.name.text() == "Natural dialogue (copy 2)"
+    assert studio.save_prompt_profiles()
+
+    # Insert variable chips at exact cursor position.
+    editor.prompt.setPlainText("Translate  to  now.")
+    cursor = editor.prompt.textCursor()
+    cursor.setPosition(10)
+    editor.prompt.setTextCursor(cursor)
+    editor.source_var_chip.click()
+    cursor = editor.prompt.textCursor()
+    cursor.setPosition(cursor.position() + 4)
+    editor.prompt.setTextCursor(cursor)
+    editor.target_var_chip.click()
+    assert editor.prompt.toPlainText() == "Translate {source_language} to {target_language} now."
+    assert "Unsaved" in editor.status.text()
+
+
+def test_prompt_library_object_names_and_responsive_stacking(app):
+    from PySide6.QtWidgets import QBoxLayout
+
+    from koeha.translation.prompt_profiles_panel import PromptProfiles
+
+    editor = PromptProfiles(Settings())
+    try:
+        assert editor.search_input.objectName() == "searchInput"
+        assert editor.profile_list.objectName() == "promptList"
+        assert editor.pin_button.objectName() == "pinBtn"
+        assert editor.source_var_chip.objectName() == "varChip"
+        assert editor.target_var_chip.objectName() == "varChip"
+        assert editor.count_badge.objectName() == "badgeMuted"
+        assert editor.duplicate_button.objectName() == "ghost"
+        assert editor.delete_button.objectName() == "stop"
+        assert editor.save_button.objectName() == "primary"
+
+        editor.resize(820, 600)
+        editor.show()
+        app.processEvents()
+        assert editor.split_layout.direction() == QBoxLayout.Direction.LeftToRight
+        assert editor.detail_fields.direction() == QBoxLayout.Direction.LeftToRight
+
+        editor.resize(620, 600)
+        app.processEvents()
+        assert editor.split_layout.direction() == QBoxLayout.Direction.TopToBottom
+        assert editor.detail_fields.direction() == QBoxLayout.Direction.TopToBottom
+    finally:
+        editor.close()
+        editor.deleteLater()
+
+
+def test_prompt_library_handles_legacy_profile_without_pinned_attr(app):
+    from types import SimpleNamespace
+
+    from koeha.translation.prompt_profiles_panel import PromptProfiles
+
+    legacy = SimpleNamespace(
+        id="legacy",
+        name="Legacy",
+        system_prompt="Translate {target_language}.",
+        context="",
+        glossary="",
+    )
+    pinned = PromptProfile("fav", "Favorite", "Keep natural.", pinned=True)
+    editor = PromptProfiles(Settings(prompt_profile="fav", prompt_profiles=[pinned]))
+    try:
+        editor.profiles = [legacy, pinned]
+        editor.select_profile("legacy")
+        assert editor.active_id == "legacy"
+        assert not editor.pin_button.isChecked()
+        assert editor.profile_list.count() == 2
+    finally:
+        editor.close()
+        editor.deleteLater()

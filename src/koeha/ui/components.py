@@ -1,7 +1,7 @@
 """Small Qt building blocks shared by every page."""
 import html
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -10,6 +10,9 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStyle,
+    QStyleOptionButton,
+    QStylePainter,
     QVBoxLayout,
 )
 
@@ -62,10 +65,17 @@ def format_clock(seconds):
     return f"{minutes}:{seconds:02}"
 
 
+def badge(text, kind="badgeMuted"):
+    """Compact status pill label."""
+    widget = QLabel(tr(text))
+    widget.setObjectName(kind)
+    return widget
+
+
 def empty_html(title, hint=""):
     return (f"<div style='margin-top:48px' align='center'>"
-            f"<span style='font-size:17px;color:#d5deea'>{html.escape(tr(title))}</span><br>"
-            f"<span style='font-size:14px;color:#8796a8'>{html.escape(tr(hint))}</span></div>")
+            f"<span style='font-size:16px;font-weight:600;color:#ECEEF2'>{html.escape(tr(title))}</span><br>"
+            f"<span style='font-size:13px;color:#768396'>{html.escape(tr(hint))}</span></div>")
 
 
 class ElidedLabel(QLabel):
@@ -141,8 +151,37 @@ class Banner(QFrame):
         return self.message.text()
 
 
+class ElidedChipButton(QPushButton):
+    """Compact pill button that keeps its full logical text while eliding visually when squeezed."""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setMinimumWidth(0)
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        return QSize(hint.width() + 6, hint.height())
+
+    def minimumSizeHint(self):
+        hint = super().minimumSizeHint()
+        return QSize(min(hint.width(), 56), hint.height())
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        text_rect = self.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, self)
+        if text_rect.width() > 0:
+            option.text = self.fontMetrics().elidedText(
+                option.text, Qt.TextElideMode.ElideRight, max(12, text_rect.width())
+            )
+        painter.drawControl(QStyle.ControlElement.CE_PushButton, option)
+
+
 def scroll(page):
     area = QScrollArea()
     area.setWidgetResizable(True)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.setWidget(page)
     return area
