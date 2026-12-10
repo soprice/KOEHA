@@ -24,7 +24,7 @@ from koeha.models.catalog import (
     llama_cuda_variant,
     model_disk_bytes,
 )
-from koeha.ui.components import button, label
+from koeha.ui.components import ElidedLabel, button, label
 from koeha.ui.motion import fade_in, set_progress
 
 
@@ -121,13 +121,13 @@ class ModelsPage:
                 title_row = QHBoxLayout()
                 title_row.setContentsMargins(0, 0, 0, 0)
                 title_row.setSpacing(8)
-                title_lbl = label(model.name, "panelTitle")
-                title_lbl.setWordWrap(True)
+                title_lbl = ElidedLabel()
+                title_lbl.setObjectName("panelTitle")
+                title_lbl.setText(tr(model.name))
                 state = label("Not installed", "badgeMuted")
                 state.setWordWrap(False)
-                title_row.addWidget(title_lbl)
-                title_row.addWidget(state)
-                title_row.addStretch(1)
+                title_row.addWidget(title_lbl, 1)
+                title_row.addWidget(state, 0, Qt.AlignmentFlag.AlignVCenter)
                 info.addLayout(title_row)
 
                 meta = label(f"{model.size}  ·  {model.license}  ·  {model.repo}", "mono")
