@@ -3,11 +3,33 @@ from dataclasses import dataclass
 from ipaddress import ip_address
 from urllib.parse import urlsplit, urlunsplit
 
+BUILTIN_PROVIDER = "builtin"
+DEFAULT_BUILTIN_PROFILE_ID = "builtin"
+
 PROVIDERS = {
+    "builtin": ("Built-in Local (KOEHA)", "http://127.0.0.1:8080/v1"),
     "custom": ("OpenAI-compatible API", "http://127.0.0.1:8080/v1"),
     "lmstudio": ("LM Studio", "http://127.0.0.1:1234/v1"),
     "ollama": ("Ollama", "http://127.0.0.1:11434/v1"),
 }
+
+
+def is_builtin_provider(provider: str) -> bool:
+    return provider == BUILTIN_PROVIDER
+
+
+def default_translation_profiles(model_id: str) -> list["ConnectionProfile"]:
+    return [
+        ConnectionProfile(
+            DEFAULT_BUILTIN_PROFILE_ID,
+            PROVIDERS[BUILTIN_PROVIDER][0],
+            BUILTIN_PROVIDER,
+            PROVIDERS[BUILTIN_PROVIDER][1],
+            model_id,
+            temperature=0.0,
+            top_p=None,
+        )
+    ]
 
 
 def base_url(url, provider="custom"):
@@ -18,7 +40,7 @@ def base_url(url, provider="custom"):
     if parts.username is not None or parts.password is not None or "?" in url or "#" in url:
         raise ValueError("Use a server base URL without credentials, query or fragment")
     _ = parts.port  # reject invalid port numbers
-    if provider != "custom" and not parts.path:
+    if provider not in {"custom", BUILTIN_PROVIDER} and not parts.path:
         url = urlunsplit((parts.scheme, parts.netloc, "/v1", "", ""))
     return url
 

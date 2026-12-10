@@ -66,7 +66,7 @@ def test_unprepared_model_never_starts_capture(studio, monkeypatch):
 
 
 def test_models_are_sorted_and_only_download_after_a_click(app, tmp_path, monkeypatch):
-    from koeha.models.catalog import MODELS
+    from koeha.models.catalog import ALL_MODELS, MODELS
     from koeha.ui.main_window import MainWindow
 
     monkeypatch.setenv("KOEHA_DATA_DIR", str(tmp_path))
@@ -79,7 +79,7 @@ def test_models_are_sorted_and_only_download_after_a_click(app, tmp_path, monkey
     try:
         names = [window.model.itemText(index) for index in range(window.model.count())]
         assert names == sorted(names, key=str.casefold)
-        assert list(window.model_controls) == [m.id for m in MODELS]
+        assert list(window.model_controls) == [m.id for m in ALL_MODELS]
         window.navigate(1)
         for model in MODELS:
             window.model.setCurrentIndex(window.model.findData(model.id))

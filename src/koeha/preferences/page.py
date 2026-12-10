@@ -64,10 +64,11 @@ class SettingsPage:
         content.addStretch()
         self.settings_sections.add_section("Recognition", panel)
         panel, content = card()
-        self.connections = TranslationConnections(settings)
+        self.connections = TranslationConnections(settings, root=self.controller.root)
         self.connections.saveRequested.connect(self.save_connection_profiles)
         self.connections.profilesChanged.connect(self.refresh_connection_profiles)
         self.connections.modelDiscoveryChanged.connect(self.show_translation_model_discovery)
+        self.connections.openModelsRequested.connect(self.show_model_download)
         self.endpoint = self.connections.endpoint
         self.translation_model = self.connections.model.lineEdit()
         self.api_key = self.connections.api_key

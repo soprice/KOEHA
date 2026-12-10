@@ -176,8 +176,9 @@ def list_models(url, key="", *, client=None):
 
 
 class Translator:
-    def __init__(self, settings, on_caption, on_error):
+    def __init__(self, settings, on_caption, on_error, *, url_override: str | None = None):
         self.settings = settings
+        self.url_override = url_override
         self.system_prompt = translation_instruction(settings)
         self.draft_revision = 0
         self.on_caption = on_caption
@@ -186,8 +187,9 @@ class Translator:
         profile = next((p for p in settings.translation_profiles if p.id == settings.translation_profile), None)
         sampling = {"temperature": profile.temperature, "top_p": profile.top_p} if profile else {"temperature": 0}
         self.sampling = {name: value for name, value in sampling.items() if value is not None}
-        self.key = get_key(credential) if settings.target != "off" else ""
-        self.client = _client(settings.translation_url, timeout=REQUEST_TIMEOUT)
+        effective_url = url_override or settings.translation_url
+        self.key = "" if url_override else (get_key(credential) if settings.target != "off" else "")
+        self.client = _client(effective_url, timeout=REQUEST_TIMEOUT)
         self.finals = ThreadPoolExecutor(max_workers=1, thread_name_prefix="koeha-translate")
         self.drafts = ThreadPoolExecutor(max_workers=1, thread_name_prefix="koeha-draft")
         self.lock = threading.Lock()
@@ -298,6 +300,7 @@ class Translator:
         }
         if is_loopback_url(url):
             payload["repetition_penalty"] = TRANSLATION_REPETITION_PENALTY
+            payload["cache_prompt"] = True
         response = self.client.post(url + "/chat/completions", headers=headers, follow_redirects=False, json=payload)
         response.raise_for_status()
         raw = response.json()["choices"][0]["message"]["content"]
@@ -312,7 +315,7 @@ class Translator:
         history = self._history_snapshot(caption.id, prompt)
         verified_language = True
         try:
-            url = base_url(self.settings.translation_url)
+            url = base_url(self.url_override or self.settings.translation_url)
             headers = _authorization_headers(self.key)
             max_tokens = _max_tokens_for(prepared, loopback=is_loopback_url(url))
             messages = self._build_messages(prompt, history, prepared)

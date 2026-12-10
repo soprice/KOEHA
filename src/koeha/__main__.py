@@ -5,12 +5,12 @@ from pathlib import Path
 
 def main():
     from koeha.core.settings import SPEECH_VAD, VAD_PROFILES
-    from koeha.models.catalog import MODELS
+    from koeha.models.catalog import ALL_MODELS, MODELS
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="koeha", description="Live Speech & Translation Studio")
-    parser.add_argument("--prepare", choices=[model.id for model in MODELS])
+    parser.add_argument("--prepare", choices=[model.id for model in ALL_MODELS])
     parser.add_argument("--transcribe", type=Path)
     parser.add_argument("--model", choices=[model.id for model in MODELS], default="qwen3-asr")
     parser.add_argument("--mode", choices=["sentence", "chunk"], default="sentence")
@@ -31,23 +31,43 @@ def main():
         from koeha.audio.capture import file_audio, frames
         from koeha.audio.pipeline import LivePipeline
         from koeha.audio.vad import VoiceDetector
-        from koeha.audio.vocal import load_music_separator
+        from koeha.audio.vocal import ensure_kim_vocal_2, load_music_separator
         from koeha.core.paths import data_root
         from koeha.core.settings import MUSIC_VOCAL_VAD, Settings
         from koeha.history.store import export
         from koeha.models.catalog import by_id
-        from koeha.recognition.recognizer import CPU_NOTICE, Recognizer, recognition_context
+        from koeha.recognition.recognizer import (
+            CPU_NOTICE,
+            Recognizer,
+            WorkerVocalSeparator,
+            recognition_context,
+        )
         result = {}
         def receive(caption):
             result[caption.id] = caption
             print(f"{caption.start:.2f}–{caption.end:.2f} {caption.text}", flush=True)
         settings = Settings(mode=args.mode, model=args.model, language=args.language, vad_profile=args.vad_profile)
-        decoder = Recognizer(data_root(), by_id(args.model), args.language, recognition_context(settings),
-                             status=print, transcript_mode=settings.cohere_transcript_mode)
+        model = by_id(args.model)
+        vocal_model = None
+        if settings.vad_profile == MUSIC_VOCAL_VAD and model.runtime != "llama":
+            try:
+                vocal_model = ensure_kim_vocal_2(data_root())
+            except Exception:
+                vocal_model = None
+        decoder = Recognizer(data_root(), model, args.language, recognition_context(settings),
+                             status=print, transcript_mode=settings.cohere_transcript_mode,
+                             vocal_model=vocal_model)
         try:
             if decoder.device == "cpu":
                 print(CPU_NOTICE, file=sys.stderr, flush=True)
-            separator = load_music_separator(data_root(), status=print) if settings.vad_profile == MUSIC_VOCAL_VAD else None
+            if settings.vad_profile == MUSIC_VOCAL_VAD:
+                separator = (
+                    WorkerVocalSeparator(decoder)
+                    if getattr(decoder, "has_worker_vocal", False)
+                    else load_music_separator(data_root(), status=print)
+                )
+            else:
+                separator = None
             pipeline = LivePipeline(settings, decoder, receive, realtime=False,
                                     detector=VoiceDetector(data_root() / "vad/silero.onnx",
                                                            settings.speech_confidence, profile=settings.vad_profile),

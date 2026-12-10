@@ -988,6 +988,24 @@ def load(model_id, folder, language, context, device, transcript_mode="verbatim"
     raise ValueError(f"Unsupported recognition model: {model_id}")
 
 
+def _load_worker_vocal_separator(model_path: str, device: str):
+    """Optionally load Kim Vocal 2 on PyTorch CUDA FP16 in the same process to share the CUDA context."""
+    if not model_path or device != "cuda":
+        return None
+    try:
+        src_root = str(Path(__file__).resolve().parents[2])
+        if src_root not in sys.path:
+            sys.path.insert(0, src_root)
+        from koeha.audio.vocal_cuda import CudaVocalSeparator
+
+        separator = CudaVocalSeparator(model_path, device="cuda")
+        separator.warmup()
+        return separator
+    except Exception as error:
+        print(f"Shared CUDA vocal separator unavailable; falling back to host separator: {error}", file=sys.stderr)
+        return None
+
+
 def main():
     import numpy as np
     model_id, folder, language = sys.argv[1:4]
@@ -1011,10 +1029,18 @@ def main():
     )
     with inference_ctx():
         transcribe(warmup_audio, WARMUP_TOKENS)
-    send({"ready": True, "device": device})
+    vocal_separator = _load_worker_vocal_separator(os.environ.get("KOEHA_VOCAL_MODEL", ""), device)
+    send({"ready": True, "device": device, "vocal_gpu": vocal_separator is not None})
     for line in sys.stdin:
         try:
-            pcm = base64.b64decode(json.loads(line)["pcm"])
+            payload = json.loads(line)
+            pcm = base64.b64decode(payload["pcm"])
+            if payload.get("op") == "separate":
+                if vocal_separator is None:
+                    raise RuntimeError("Worker vocal separator is not loaded")
+                separated = vocal_separator.separate(pcm)
+                send({"pcm": base64.b64encode(separated).decode("ascii")})
+                continue
             audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
             USAGE.clear()
             began = time.perf_counter()

@@ -56,6 +56,8 @@ class MainWindow(LivePage, ModelsPage, OverlayPage, SessionsPage, TranslationCon
         self.lines = {}
         self.stability = {}
         self.model_controls = {}
+        self.model_panels = {}
+        self.page_scrolls = []
         self.setWindowTitle("KOEHA — Live Speech & Translation Studio")
         self.setWindowIcon(QIcon(str(Path(__file__).parent / "assets/koeha.ico")))
         self.resize(1220, 840)
@@ -92,7 +94,9 @@ class MainWindow(LivePage, ModelsPage, OverlayPage, SessionsPage, TranslationCon
         root.addWidget(main, 1)
         self.setCentralWidget(container)
         for builder in [self.build_live, self.build_models, self.build_overlay, self.build_sessions]:
-            self.pages.addWidget(scroll(builder()))
+            area = scroll(builder())
+            self.page_scrolls.append(area)
+            self.pages.addWidget(area)
         # Settings categories scroll internally, keeping their navigation and Save action visible.
         self.pages.addWidget(self.build_settings())
         self.statusBar().showMessage(tr("Ready"))
@@ -164,8 +168,18 @@ class MainWindow(LivePage, ModelsPage, OverlayPage, SessionsPage, TranslationCon
         else:
             self.elapsed_timer.stop()
 
-    def show_error(self, message):
+    def show_error(self, message, *, action_text=None, action=None):
         self.banner.setText(tr(message))
+        if action_text and action:
+            self.banner.setAction(action_text, action)
+        elif message == "Download the selected built-in translation model in Models before starting.":
+            model_id = self.controller.settings.translation_model.strip() or None
+            self.banner.setAction("Go to Models", lambda mid=model_id: self.show_model_download(mid))
+        elif message == "Download the selected recognition model in Models before starting.":
+            model_id = self.model.currentData() if hasattr(self, "model") else None
+            self.banner.setAction("Go to Models", lambda mid=model_id: self.show_model_download(mid))
+        else:
+            self.banner.clearAction()
         if self.banner.isHidden():
             self.banner.show()
             fade_in(self.banner, MEDIUM)

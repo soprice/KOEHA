@@ -4,8 +4,19 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from koeha.translation.connection_profiles import ConnectionProfile
+from koeha.models.catalog import BUILTIN_TRANSLATION_MODEL_ID
+from koeha.translation.connection_profiles import (
+    BUILTIN_PROVIDER,
+    DEFAULT_BUILTIN_PROFILE_ID,
+    PROVIDERS,
+    ConnectionProfile,
+    default_translation_profiles,
+)
 from koeha.translation.prompt_profiles import PromptProfile, default_prompt_profiles
+
+
+def _default_translation_profiles() -> list[ConnectionProfile]:
+    return default_translation_profiles(BUILTIN_TRANSLATION_MODEL_ID)
 
 SPEECH_VAD = "speech"
 MUSIC_VOCAL_VAD = "music-vocal"
@@ -48,10 +59,10 @@ class Settings:
     voice_threshold: float = 0.012
     # Silero VAD confidence; lower it (about 0.2-0.3) for singing over music.
     speech_confidence: float = 0.5
-    translation_url: str = "http://127.0.0.1:8080/v1"
-    translation_model: str = ""
-    translation_profile: str = ""
-    translation_profiles: list[ConnectionProfile] = field(default_factory=list)
+    translation_url: str = PROVIDERS[BUILTIN_PROVIDER][1]
+    translation_model: str = BUILTIN_TRANSLATION_MODEL_ID
+    translation_profile: str = DEFAULT_BUILTIN_PROFILE_ID
+    translation_profiles: list[ConnectionProfile] = field(default_factory=_default_translation_profiles)
     prompt_profile: str = "default"
     prompt_profiles: list[PromptProfile] = field(default_factory=default_prompt_profiles)
     draft_translation: bool = True
@@ -184,6 +195,10 @@ class Settings:
             if not isinstance(profiles, list) or any(not isinstance(p, dict) for p in profiles):
                 raise ValueError("Invalid connection profiles")
             data["translation_profiles"] = [_from_fields(ConnectionProfile, p) for p in profiles]
+        elif "translation_url" in data or "translation_model" in data:
+            # Legacy pre-profile settings.json: preserve the saved custom URL/model for credential migration.
+            data["translation_profiles"] = []
+            data.setdefault("translation_profile", "")
         # Migrate removed model IDs cleanly to the default model.
         if data.get("model") in {"parakeet-ja", "fun-asr", "nemotron"}:
             data["model"] = "qwen3-asr"

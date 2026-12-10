@@ -66,6 +66,12 @@ class TranslationControls:
                 combo.addItem(model, model)
             combo.setCurrentIndex(combo.findData(selected))
         combo.setToolTip(combo.currentText())
+        builtin, _, ready = self.connections.builtin_model_status()
+        if builtin:
+            self.live_translation_load.setText(tr("Check status" if ready else "Go to Models"))
+            self.live_translation_status.setText(self.connections.builtin_status_message())
+        else:
+            self.live_translation_load.setText(tr("Load models"))
         self.update_summary()
 
     def select_connection_profile(self):
@@ -79,6 +85,11 @@ class TranslationControls:
 
     def show_translation_model_discovery(self, message, loading):
         self.live_translation_load.setEnabled(not loading)
+        builtin, _, ready = self.connections.builtin_model_status()
+        if builtin and not loading:
+            self.live_translation_load.setText(tr("Check status" if ready else "Go to Models"))
+        elif not builtin:
+            self.live_translation_load.setText(tr("Load models"))
         self.live_translation_status.setText(message)
         self.live_translation_status.setAccessibleName(message)
 
