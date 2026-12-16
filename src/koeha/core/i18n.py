@@ -79,6 +79,7 @@ THAI = {
     "Open an app, then refresh the list.": "เปิดแอปแล้วรีเฟรชรายชื่อ",
     "Application audio requires Windows build 20348 or later.": "เสียงจากแอปต้องใช้ Windows บิลด์ 20348 ขึ้นไป",
     "Choose an application in Live before starting.": "เลือกแอปในหน้า Live ก่อนเริ่ม",
+    "Choose an application to switch audio input.": "เลือกแอปเพื่อเปลี่ยนแหล่งเสียง",
     "The selected application closed. Choose an application in Live.": "แอปที่เลือกปิดแล้ว เลือกแอปในหน้า Live",
     "System default": "อุปกรณ์เริ่มต้น", "Capture source": "แหล่งเสียง", "Audio device": "อุปกรณ์เสียง",
     "ASR model": "โมเดลถอดเสียง", "Spoken language": "ภาษาพูด", "Translation provider": "ผู้ให้บริการแปล",

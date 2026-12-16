@@ -185,6 +185,8 @@ def test_selected_prompt_is_sent_as_system_and_is_frozen_for_the_session(monkeyp
     assert payloads[0]["model"] == "local"
     next_settings = replace(settings, prompt_profile="default", prompt_profiles=Settings().prompt_profiles)
     assert translation_instruction(next_settings).startswith("Translate spoken dialogue into Thai.")
+    assert "ครับ" in subtitle_request_instruction("th")
+    assert "neutral Thai phrasing" in subtitle_request_instruction("th")
 
 
 def test_prompt_profile_pinned_backward_compatible_json(tmp_path):

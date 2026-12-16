@@ -9,6 +9,7 @@ import keyring
 
 from koeha.core.languages import LANGUAGE_NAMES
 from koeha.translation.connection_profiles import base_url, is_loopback_url
+from koeha.translation.local_server import is_qwen35_model
 from koeha.translation.prompt_profiles import (
     subtitle_request_instruction,
     translation_instruction,
@@ -21,6 +22,10 @@ REQUEST_TIMEOUT = 20.0
 ERROR_NOTICE_COOLDOWN = 10.0
 TRANSLATION_FREQUENCY_PENALTY = 0.1
 TRANSLATION_REPETITION_PENALTY = 1.05
+QWEN35_TRANSLATION_PRESENCE_PENALTY = 0.2
+QWEN35_TRANSLATION_REPETITION_PENALTY = 1.0
+QWEN35_TRANSLATION_TOP_K = 20
+QWEN35_TRANSLATION_MIN_P = 0.0
 # Allow Thai, ASCII letters/digits/punctuation, whitespace and common subtitle symbols when target is Thai.
 _THAI_DISALLOWED_RE = re.compile(r"[^\u0E00-\u0E7F\x20-\x7E\r\n\t–—…‘’“”♪♫（）・、。！？]")
 _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -304,15 +309,24 @@ class Translator:
         return messages
 
     def _post_chat(self, url, headers, messages, max_tokens):
+        qwen35 = is_qwen35_model(self.settings.translation_model)
         payload = {
             "model": self.settings.translation_model,
             "messages": messages,
             "max_tokens": max_tokens,
-            "frequency_penalty": TRANSLATION_FREQUENCY_PENALTY,
             **self.sampling,
         }
+        if qwen35:
+            payload["presence_penalty"] = QWEN35_TRANSLATION_PRESENCE_PENALTY
+        else:
+            payload["frequency_penalty"] = TRANSLATION_FREQUENCY_PENALTY
         if is_loopback_url(url):
-            payload["repetition_penalty"] = TRANSLATION_REPETITION_PENALTY
+            if qwen35:
+                payload["repetition_penalty"] = QWEN35_TRANSLATION_REPETITION_PENALTY
+                payload["top_k"] = QWEN35_TRANSLATION_TOP_K
+                payload["min_p"] = QWEN35_TRANSLATION_MIN_P
+            else:
+                payload["repetition_penalty"] = TRANSLATION_REPETITION_PENALTY
             payload["cache_prompt"] = True
         response = self.client.post(url + "/chat/completions", headers=headers, follow_redirects=False, json=payload)
         response.raise_for_status()

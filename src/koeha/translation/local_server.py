@@ -22,6 +22,17 @@ from koeha.models.catalog import (
 LOCAL_CTX_SIZE = 4096
 LOCAL_PARALLEL_SLOTS = 2
 LOCAL_BATCH_SIZE = 512
+QWEN35_DEFAULT_TEMP = "0.3"
+QWEN35_DEFAULT_TOP_P = "0.8"
+QWEN35_DEFAULT_TOP_K = "20"
+QWEN35_DEFAULT_MIN_P = "0"
+QWEN35_DEFAULT_REPEAT_PENALTY = "1.0"
+QWEN35_DEFAULT_PRESENCE_PENALTY = "0.2"
+
+
+def is_qwen35_model(model_id: str) -> bool:
+    normalized = (model_id or "").casefold()
+    return "qwen3.5" in normalized or "qwen35" in normalized
 
 
 class LocalTranslationServer:
@@ -49,11 +60,14 @@ class LocalTranslationServer:
             self.log = (self.root / "translation.log").open("w", encoding="utf-8")
             self.client = httpx.Client(timeout=30, trust_env=False)
             status("Loading local translation model")
-            command = self.build_command(executable, gguf, port, backend=self.backend)
+            command = self.build_command(executable, gguf, port, backend=self.backend, model_id=model.id)
+            server_env = os.environ.copy()
+            server_env.setdefault("CUDA_CACHE_MAXSIZE", "2147483648")
             self.process = external_popen(
                 command,
                 stdout=self.log,
                 stderr=self.log,
+                env=server_env,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             self._wait_ready(f"http://127.0.0.1:{port}/health")
@@ -62,12 +76,20 @@ class LocalTranslationServer:
             raise
 
     @staticmethod
-    def build_command(executable: Path, gguf: Path, port: int, *, backend: str) -> list[str]:
+    def build_command(
+        executable: Path,
+        gguf: Path,
+        port: int,
+        *,
+        backend: str,
+        model_id: str = "",
+    ) -> list[str]:
         # CUDA handles Q8_0 KV cache at full speed (~3.3 GiB VRAM); Vulkan b12110 needs F16 KV
         # to avoid multi-second prompt stalls on Gemma 4's hybrid sliding-window attention.
         kv_type = "q8_0" if backend == "cuda" else "f16"
         threads = str(min(10, max(4, (os.cpu_count() or 4) // 2)))
-        return [
+        qwen35 = is_qwen35_model(model_id)
+        command = [
             str(executable),
             "-m", str(gguf),
             "--host", "127.0.0.1",
@@ -75,7 +97,9 @@ class LocalTranslationServer:
             "-ngl", "99",
             "-c", str(LOCAL_CTX_SIZE),
             "--parallel", str(LOCAL_PARALLEL_SLOTS),
-            "--kv-unified",
+            # Qwen 3.5 hybrid Gated DeltaNet slots stay faster and keep clean recurrent checkpoints
+            # per slot with --no-kv-unified when running parallel final + draft subtitle slots.
+            "--no-kv-unified" if qwen35 else "--kv-unified",
             "--cache-type-k", kv_type,
             "--cache-type-v", kv_type,
             "-b", str(LOCAL_BATCH_SIZE),
@@ -87,6 +111,16 @@ class LocalTranslationServer:
             "--jinja",
             "--no-webui",
         ]
+        if qwen35:
+            command.extend([
+                "--temp", QWEN35_DEFAULT_TEMP,
+                "--top-p", QWEN35_DEFAULT_TOP_P,
+                "--top-k", QWEN35_DEFAULT_TOP_K,
+                "--min-p", QWEN35_DEFAULT_MIN_P,
+                "--repeat-penalty", QWEN35_DEFAULT_REPEAT_PENALTY,
+                "--presence-penalty", QWEN35_DEFAULT_PRESENCE_PENALTY,
+            ])
+        return command
 
     def _wait_ready(self, health_url: str, timeout: float = 120.0) -> None:
         deadline = time.monotonic() + timeout

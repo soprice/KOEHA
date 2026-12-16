@@ -1008,10 +1008,13 @@ def _load_worker_vocal_separator(model_path: str, device: str):
 
 def main():
     import numpy as np
+    started = time.perf_counter()
     model_id, folder, language = sys.argv[1:4]
     context = sys.argv[4] if len(sys.argv) > 4 else ""
     transcript_mode = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else "verbatim"
-    if _has_cohere_gguf(model_id, folder):
+    vocal_model = os.environ.get("KOEHA_VOCAL_MODEL", "")
+    is_cohere_gguf = _has_cohere_gguf(model_id, folder)
+    if is_cohere_gguf:
         device = "cuda" if _cuda_available_without_torch() else "cpu"
         inference_ctx = contextlib.nullcontext
     else:
@@ -1019,7 +1022,10 @@ def main():
         torch.set_num_threads(4)
         device = "cuda" if torch.cuda.is_available() else "cpu"
         inference_ctx = torch.inference_mode
+
+    t_load_start = time.perf_counter()
     transcribe = load(model_id, folder, language, context, device, transcript_mode)
+    t_load_end = time.perf_counter()
     # One pass prepares CUDA kernels and cached graphs now, so the first sentence is not stalled.
     # Cohere skips digital silence (< 1e-6), so warm it up with a faint non-zero tone.
     warmup_audio = (
@@ -1029,8 +1035,26 @@ def main():
     )
     with inference_ctx():
         transcribe(warmup_audio, WARMUP_TOKENS)
-    vocal_separator = _load_worker_vocal_separator(os.environ.get("KOEHA_VOCAL_MODEL", ""), device)
-    send({"ready": True, "device": device, "vocal_gpu": vocal_separator is not None})
+    t_warmup_end = time.perf_counter()
+
+    # Load and warm up Kim Vocal 2 synchronously before reporting ready so PyTorch/cuDNN DLL
+    # loading and kernel init never contend with live ggml-cuda ASR decodes in the same process.
+    vocal_separator = None
+    if vocal_model and device == "cuda":
+        send({"status": "Loading vocal separator (Kim Vocal 2)"})
+        vocal_separator = _load_worker_vocal_separator(vocal_model, device)
+    vocal_gpu = vocal_separator is not None
+    vocal_time = time.perf_counter() - t_warmup_end
+
+    print(
+        f"[startup] asr_load={t_load_end - t_load_start:.2f}s "
+        f"asr_warmup={t_warmup_end - t_load_end:.2f}s "
+        f"vocal_load={vocal_time:.2f}s "
+        f"total={time.perf_counter() - started:.2f}s",
+        file=sys.stderr,
+        flush=True,
+    )
+    send({"ready": True, "device": device, "vocal_gpu": vocal_gpu})
     for line in sys.stdin:
         try:
             payload = json.loads(line)

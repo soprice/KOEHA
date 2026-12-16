@@ -60,7 +60,11 @@ class WorkerVocalSeparator:
         self._recognizer = recognizer
 
     def separate(self, pcm: bytes) -> bytes:
-        return self._recognizer.separate(pcm)
+        separated = self._recognizer.separate(pcm)
+        if separated is None:
+            from koeha.audio.pipeline import filter_vocal_band
+            return filter_vocal_band(pcm)
+        return separated
 
 
 class Recognizer:
@@ -103,16 +107,15 @@ class Recognizer:
                     popen_kwargs = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=self.log, text=True, encoding="utf-8",
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                    worker_env = None
+                    worker_env = os.environ.copy()
+                    worker_env.setdefault("CUDA_CACHE_MAXSIZE", "2147483648")
                     if model.id.startswith("cohere-transcribe-2"):
                         command.append(transcript_mode)
                         if next(folder.glob("*.gguf"), None) is not None:
-                            worker_env = apply_cohere_crispasr_env(use_gpu=True, env=os.environ.copy())
+                            worker_env = apply_cohere_crispasr_env(use_gpu=True, env=worker_env)
                     if vocal_model:
-                        worker_env = worker_env if worker_env is not None else os.environ.copy()
                         worker_env["KOEHA_VOCAL_MODEL"] = str(vocal_model)
-                    if worker_env is not None:
-                        popen_kwargs["env"] = worker_env
+                    popen_kwargs["env"] = worker_env
                     self.process = external_popen(command, **popen_kwargs)
             if python is None:
                 self._start_server(root, folder)
@@ -120,7 +123,7 @@ class Recognizer:
                 self.decode(bytes(32000), "warmup")
             else:
                 threading.Thread(target=self._read, daemon=True).start()
-                answer = self._answer(240)
+                answer = self._answer(240, on_status=status)
                 if not answer.get("ready"):
                     raise RuntimeError(answer.get("error", "Worker did not become ready"))
                 self.device = str(answer.get("device") or "")
@@ -142,7 +145,9 @@ class Recognizer:
                    "--mmproj", str(folder / names[1]), "--host", "127.0.0.1", "--port", str(port),
                    "-ngl", "99", "-c", "2048", "-fa", "on", "-b", "1024", "-ub", "1024",
                    "-t", threads, "--parallel", "1", "--jinja", "--no-webui"]
-        self.process = external_popen(command, stdout=self.log, stderr=self.log,
+        server_env = os.environ.copy()
+        server_env.setdefault("CUDA_CACHE_MAXSIZE", "2147483648")
+        self.process = external_popen(command, stdout=self.log, stderr=self.log, env=server_env,
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
@@ -168,17 +173,22 @@ class Recognizer:
         finally:
             self.responses.put({"error": f"Recognition worker exited. See {self.log.name}"})
 
-    def _answer(self, timeout=45):
+    def _answer(self, timeout=45, *, on_status=None):
         deadline = time.monotonic() + timeout
         while True:
             if timeout > 45 and self.cancel():
                 raise InterruptedError("Recognition loading cancelled")
             try:
                 result = self.responses.get(timeout=min(.2, max(.001, deadline - time.monotonic())))
-                break
             except queue.Empty:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"Recognition timed out. See {self.log.name}") from None
+                continue
+            if "status" in result and "ready" not in result and "error" not in result:
+                if on_status is not None and isinstance(result["status"], str):
+                    on_status(result["status"])
+                continue
+            break
         if "error" in result:
             raise RuntimeError(result["error"])
         return result
@@ -226,7 +236,7 @@ class Recognizer:
         fields.append(f"chars={len(text)}")
         self._write_log(f"[{purpose}] {' '.join(fields)}\n")
 
-    def separate(self, pcm: bytes) -> bytes:
+    def separate(self, pcm: bytes) -> bytes | None:
         """Run Kim Vocal 2 separation inside the shared CUDA worker process."""
         if not self.has_worker_vocal:
             raise RuntimeError("Worker vocal separator is not available")
@@ -236,6 +246,8 @@ class Recognizer:
             )
             self.process.stdin.flush()
             answer = self._answer()
+        if answer.get("bypass"):
+            return None
         return base64.b64decode(answer["pcm"])
 
     def _decode_worker(self, pcm):

@@ -45,6 +45,7 @@ def test_builtin_translation_model_excludes_mmproj_and_pins_sha256():
     expected_files = {
         models.BUILTIN_TRANSLATION_MODEL_ID: ["Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"],
         models.BUILTIN_TRANSLATION_E2B_MODEL_ID: ["Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q4_K_P.gguf"],
+        models.BUILTIN_TRANSLATION_QWEN35_4B_MODEL_ID: ["Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf"],
     }
     assert {m.id for m in models.TRANSLATION_MODELS} == set(expected_files)
     for model_id, expected_names in expected_files.items():
@@ -97,6 +98,73 @@ def test_local_translation_server_command_disables_thinking_and_mmproj(tmp_path,
     assert cmd[cmd.index("-ub") + 1] == str(LOCAL_BATCH_SIZE)
     assert cmd[cmd.index("-fa") + 1] == "on"
     assert "--no-webui" in cmd and "--jinja" in cmd
+
+
+@pytest.mark.parametrize("backend, expected_kv", [("cuda", "q8_0"), ("vulkan", "f16")])
+def test_local_translation_server_tunes_qwen35_hybrid_slots_and_sampling(tmp_path, backend, expected_kv):
+    cmd = LocalTranslationServer.build_command(
+        tmp_path / "llama-server.exe",
+        tmp_path / "qwen35.gguf",
+        51234,
+        backend=backend,
+        model_id=models.BUILTIN_TRANSLATION_QWEN35_4B_MODEL_ID,
+    )
+    assert "--no-kv-unified" in cmd
+    assert "--kv-unified" not in cmd
+    assert cmd[cmd.index("--cache-type-k") + 1] == expected_kv
+    assert cmd[cmd.index("--cache-type-v") + 1] == expected_kv
+    assert cmd[cmd.index("--reasoning") + 1] == "off"
+    assert cmd[cmd.index("--reasoning-budget") + 1] == "0"
+    assert cmd[cmd.index("--temp") + 1] == "0.3"
+    assert cmd[cmd.index("--top-p") + 1] == "0.8"
+    assert cmd[cmd.index("--top-k") + 1] == "20"
+    assert cmd[cmd.index("--min-p") + 1] == "0"
+    assert cmd[cmd.index("--repeat-penalty") + 1] == "1.0"
+    assert cmd[cmd.index("--presence-penalty") + 1] == "0.2"
+
+
+def test_translator_applies_qwen35_penalties_without_changing_gemma(monkeypatch):
+    from koeha.core.events import Caption
+    from koeha.translation.translator import Translator
+
+    monkeypatch.setattr("koeha.translation.translator.get_key", lambda _: "")
+    captured = {}
+
+    for model_id in (models.BUILTIN_TRANSLATION_MODEL_ID, models.BUILTIN_TRANSLATION_QWEN35_4B_MODEL_ID):
+        profile = ConnectionProfile(
+            "builtin", "Built-in Local (KOEHA)", BUILTIN_PROVIDER, "http://127.0.0.1:8080/v1", model_id
+        )
+        settings = Settings(
+            target="th",
+            translation_profile=profile.id,
+            translation_profiles=[profile],
+            translation_url=profile.url,
+            translation_model=model_id,
+        )
+        translator = Translator(settings, lambda _: None, lambda _: None, url_override="http://127.0.0.1:45678/v1")
+        translator.client.close()
+
+        def respond(request, *, mid=model_id):
+            captured[mid] = json.loads(request.content)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "สวัสดี"}}]})
+
+        translator.client = httpx.Client(transport=httpx.MockTransport(respond))
+        translator.submit(Caption(1, 0, 1, "こんにちは", True))
+        translator.close()
+
+    gemma_payload = captured[models.BUILTIN_TRANSLATION_MODEL_ID]
+    assert gemma_payload["frequency_penalty"] == 0.1
+    assert gemma_payload["repetition_penalty"] == 1.05
+    assert "presence_penalty" not in gemma_payload
+    assert gemma_payload["cache_prompt"] is True
+
+    qwen_payload = captured[models.BUILTIN_TRANSLATION_QWEN35_4B_MODEL_ID]
+    assert qwen_payload["presence_penalty"] == 0.2
+    assert qwen_payload["repetition_penalty"] == 1.0
+    assert qwen_payload["top_k"] == 20
+    assert qwen_payload["min_p"] == 0.0
+    assert "frequency_penalty" not in qwen_payload
+    assert qwen_payload["cache_prompt"] is True
 
 
 def test_local_translation_server_starts_warms_prompt_and_terminates_on_close(tmp_path, monkeypatch):
@@ -303,9 +371,13 @@ def test_builtin_connection_profile_ui_disables_endpoint_and_probes_locally(app,
         editor.load_models()
         assert warps == [models.BUILTIN_TRANSLATION_MODEL_ID]
 
-        # Switching to the 6 GB GPU Gemma 4 E2B model updates the size hint dynamically.
+        # Switching to the 6 GB GPU Gemma 4 E2B and Qwen 3.5 4B models updates the size hint dynamically.
         editor.model.setEditText(models.BUILTIN_TRANSLATION_E2B_MODEL_ID)
         assert "3.45 GB" in editor.status.text()
+        assert editor.load_button.text() == "Go to Models"
+
+        editor.model.setEditText(models.BUILTIN_TRANSLATION_QWEN35_4B_MODEL_ID)
+        assert "2.71 GB" in editor.status.text()
         assert editor.load_button.text() == "Go to Models"
 
         editor.model.setEditText(models.BUILTIN_TRANSLATION_MODEL_ID)

@@ -51,10 +51,74 @@ def test_controls_round_trip_and_lock_while_running(studio):
     assert studio.controller.settings.mode == "chunk"
     assert studio.controller.settings.chunk_seconds == 3
     studio.on_running(True)
-    assert not studio.input_controls.isEnabled()
+    assert studio.audio_input_panel.isEnabled()
+    assert studio.source.isEnabled()
+    assert studio.device.isEnabled()
+    assert studio.prompt_style.isEnabled()
+    assert not studio.recognition_panel.isEnabled()
+    assert not studio.model.isEnabled()
+    assert not studio.language.isEnabled()
+    assert not studio.vad_profile.isEnabled()
+    assert not studio.provider.isEnabled()
+    assert not studio.target.isEnabled()
+    assert not studio.live_translation_model.isEnabled()
+    assert not studio.live_translation_load.isEnabled()
     assert not studio.mode.isEnabled()
+    studio.on_status("Stopping; finishing the last audio window")
+    assert not studio.audio_input_panel.isEnabled()
     studio.on_running(False)
-    assert studio.input_controls.isEnabled()
+    assert studio.audio_input_panel.isEnabled()
+    assert studio.recognition_panel.isEnabled()
+    assert studio.provider.isEnabled()
+    assert studio.target.isEnabled()
+    assert studio.live_translation_model.isEnabled()
+    assert studio.mode.isEnabled()
+
+
+def test_audio_input_switches_live_without_stopping(studio, monkeypatch):
+    edge = Application(100, r"C:\Edge\msedge.exe", "Microsoft Edge")
+    player = Application(200, r"C:\Player\player.exe", "Player")
+    monkeypatch.setattr("koeha.live.page.application_audio_supported", lambda: True)
+    monkeypatch.setattr("koeha.live.page.edge_media_title", lambda: "")
+    monkeypatch.setattr("koeha.live.page.applications", lambda: [edge, player])
+    monkeypatch.setattr(
+        "koeha.live.page.devices",
+        lambda src: [Device(4, "USB Mic")] if src == "microphone" else [Device(1, "Speakers")],
+    )
+    switches = []
+
+    def fake_switch(source, device=None, device_name="", *, application=None):
+        switches.append((source, device, device_name, application))
+        return True
+
+    monkeypatch.setattr(studio.controller, "switch_audio_input", fake_switch)
+
+    studio.on_running(True)
+    studio.on_status("Listening")
+    assert studio.audio_input_panel.isEnabled()
+
+    studio.source.setCurrentIndex(studio.source.findData("microphone"))
+    assert switches == [("microphone", None, "", None)]
+    assert studio.device.currentData() is None
+
+    studio.device.setCurrentIndex(studio.device.findData(4))
+    assert switches[-1] == ("microphone", 4, "USB Mic", None)
+    assert "USB Mic" in studio.input_chip.text()
+    assert Settings.load(studio.controller.root / "settings.json").device_name == "USB Mic"
+
+    # Switching to application audio waits until an application is selected.
+    studio.source.setCurrentIndex(studio.source.findData("application"))
+    assert len(switches) == 2
+    assert "Choose an application" in studio.application_status.text()
+
+    studio.application_picker.setCurrentIndex(1)
+    assert switches[-1] == ("application", None, "", player)
+    assert "player" in studio.input_chip.text()
+    stored = Settings.load(studio.controller.root / "settings.json")
+    assert (stored.source, stored.application_path) == ("application", player.executable)
+    assert not studio.application_status.isVisible()
+
+    studio.on_running(False)
 
 
 def test_unprepared_model_never_starts_capture(studio, monkeypatch):
@@ -507,3 +571,26 @@ def test_live_model_dropdown_shows_only_installed_models_when_ready(studio, monk
         by_id("cohere-transcribe-2").id,
         by_id("qwen3-asr").id,
     ]
+
+
+def test_empty_final_caption_clears_stale_draft_translation(studio):
+    from koeha.core.events import Caption
+    from koeha.live.page import merge_caption
+
+    draft = Caption(1, 4.0, 5.4, "draft noise", False, "draft translation", translation_draft=True, translated_source="draft noise")
+    empty_final = Caption(1, 4.0, 7.0, "", True)
+
+    merged = merge_caption(draft, empty_final)
+    assert merged is not None
+    assert merged.final is True
+    assert merged.text == ""
+    assert merged.translation == ""
+    assert merged.translation_draft is False
+    # Late draft update for the finalized empty utterance must still be ignored.
+    assert merge_caption(merged, draft) is None
+
+    studio.on_caption(draft)
+    assert "draft translation" in studio.translated.toPlainText()
+    studio.on_caption(empty_final)
+    assert "draft translation" not in studio.translated.toPlainText()
+    assert "draft noise" not in studio.original.toPlainText()

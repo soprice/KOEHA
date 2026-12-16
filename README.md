@@ -38,7 +38,7 @@
 | **Live transcription** | Capture system playback, a running desktop application, or a microphone and recognize speech locally across **22 spoken languages** (plus auto-detect). |
 | **Two delivery modes** | See revisable text in Live Preview or output completed segments in Finalized Chunks. |
 | **Music/Vocal separation** | Opt-in singing mode isolates vocals with Kim Vocal 2 (shared PyTorch CUDA FP16 with ONNX DirectML/CPU fallback). |
-| **Built-in & API translation** | Translate into **23 target languages** locally out of the box with built-in Gemma 4 E4B or E2B (`llama.cpp` CUDA/Vulkan, thinking off, VRAM freed on Stop), or save profiles for LM Studio, Ollama, and OpenAI-compatible APIs. |
+| **Built-in & API translation** | Translate into **23 target languages** locally out of the box with built-in Gemma 4 E4B/E2B or Qwen 3.5 4B (`llama.cpp` CUDA/Vulkan, thinking off, VRAM freed on Stop), or save profiles for LM Studio, Ollama, and OpenAI-compatible APIs. |
 | **Scalable Prompt Library** | Manage dozens of custom translation styles in a searchable Master-Detail library with **★ Pinned** favorites, duplicate, scene context, glossary, and a live **Quick Prompt Picker** right on the Pipeline Ribbon. |
 | **FloaSub floating subtitles** | Show finalized subtitles and live drafts in Smart Dual, or select an ordered or instant single-slot flow. Customize the appearance of the movable overlay. |
 | **Master-Detail Sessions** | Search local transcript history, read bilingual captions side by side, and export TXT, JSON, SRT, or VTT in one click. |
@@ -106,7 +106,7 @@ selector.
    requires Windows build 20348 or later.
 2. Select **Live Preview** or **Finalized Chunks**. Adjust timing under **Settings → Recognition**.
 3. To translate, choose one of the **23 target languages** in **Live → Configure → Translation**. Fresh installs default to
-   **Built-in Local (KOEHA)** (Gemma 4 E4B, or switch to Gemma 4 E2B for 6 GB GPUs); or
+   **Built-in Local (KOEHA)** (Gemma 4 E4B, or switch to Qwen 3.5 4B / Gemma 4 E2B for 6 GB GPUs); or
    create external profiles in **Settings → Translation API** and click **Load models**.
    Click the AI/style chip on the Pipeline Ribbon (or **Quick pick**) to search and switch translation styles instantly.
 4. Click **Start Live**. Switch transcript layouts (**Side by side**, **Stacked**, **Original only**, or **Focus Stage**), use **Floating captions** to open the overlay, and browse **Sessions** to search and export saved transcripts.
@@ -257,6 +257,7 @@ See the [FloaSub guide](docs/FLOASUB.md) and the [caption appearance guide](docs
 | :--- | :--- | :---: | :---: | :--- |
 | **Gemma 4 E4B · Uncensored Q4_K_M** *(default)* | `llama.cpp` CUDA / Vulkan fallback | 5.34 GB | ~3.4 GiB | Text-only GGUF (no `mmproj`), thinking disabled, PLE kept in system RAM; fits ≤ 8 GB total GPU VRAM alongside Cohere 2B + shared CUDA FP16 Kim Vocal 2. |
 | **Gemma 4 E2B · Uncensored Q4_K_P (6 GB GPU)** | `llama.cpp` CUDA / Vulkan fallback | 3.45 GB | ~2.0 GiB | Compact uncensored variant tailored for 6 GB GPUs (e.g. RTX 2060 / 3060 Laptop / 4050 Laptop). |
+| **Qwen 3.5 4B · Uncensored Q4_K_M (6 GB GPU)** | `llama.cpp` CUDA / Vulkan fallback | 2.71 GB | ~2.8 GiB | Lightweight Apache-2.0 dense 4B uncensored GGUF (no `mmproj`), thinking disabled; strong multilingual and Asian-language translation with a smaller download footprint. |
 
 Model downloads use pinned revisions and SHA256 verification. Python inference
 environments are separate from the desktop environment. Built-in translation prefers
