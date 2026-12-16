@@ -144,6 +144,13 @@ class LivePipeline:
             for pcm in audio:
                 if self.stop.is_set():
                     break
+                if pcm is None:
+                    for window in segmenter.flush():
+                        self.queue.put(window, block=not self.realtime)
+                    if self.detector is not None and hasattr(self.detector, "reset"):
+                        self.detector.reset()
+                    self.on_level(0.0)
+                    continue
                 for window in segmenter.push(pcm):
                     if self.realtime or window.final:
                         self.queue.put(window, block=not self.realtime)

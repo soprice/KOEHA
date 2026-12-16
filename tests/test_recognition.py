@@ -372,3 +372,206 @@ def test_transcribe_cohere_transcribe_uses_greedy_decoding_and_skips_silence():
         ("generate", False, False),
         ("decode", True, [(0, 0)]),
     ]
+
+
+def test_controller_switches_audio_sources_live_without_reloading_model(app, tmp_path, monkeypatch):
+    import numpy as np
+
+    from koeha.audio.applications import Application
+
+    recognizer_inits = []
+    decoded = []
+    capture_events = []
+    stage1_ready = threading.Event()
+    stage2_ready = threading.Event()
+    stage3_ready = threading.Event()
+    edge = Application(1234, r"C:\Edge\msedge.exe", "Microsoft Edge")
+    tone_a = np.full(320, 2100, dtype="<i2").tobytes() * 25  # 0.5s
+    tone_b = np.full(320, 3200, dtype="<i2").tobytes() * 25  # 0.5s
+    tone_c = np.full(320, 4300, dtype="<i2").tobytes() * 25  # 0.5s
+
+    class Decoder:
+        device = "cuda"
+
+        def __init__(self, *args, **kwargs):
+            recognizer_inits.append(True)
+
+        def decode(self, pcm):
+            val = int(np.frombuffer(pcm, dtype="<i2")[0])
+            decoded.append(val)
+            return f"decoded-{val}"
+
+        def close(self):
+            pass
+
+    def fake_capture(source, device, stop, device_name=""):
+        capture_events.append(("open", source, device, device_name))
+        try:
+            if source == "system":
+                yield tone_a
+                stage1_ready.set()
+            else:
+                yield tone_b
+                stage2_ready.set()
+            while not stop.is_set():
+                threading.Event().wait(0.01)
+        finally:
+            capture_events.append(("close", source, device, device_name))
+
+    def fake_capture_application(application, stop):
+        capture_events.append(("open", "application", application.pid, application.name))
+        try:
+            yield tone_c
+            stage3_ready.set()
+            while not stop.is_set():
+                threading.Event().wait(0.01)
+        finally:
+            capture_events.append(("close", "application", application.pid, application.name))
+
+    monkeypatch.setenv("KOEHA_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("koeha.app.controller.is_ready", lambda *_: True)
+    monkeypatch.setattr("koeha.app.controller.application_audio_supported", lambda: True)
+    monkeypatch.setattr("koeha.app.controller.Recognizer", Decoder)
+    monkeypatch.setattr("koeha.app.controller.VoiceDetector", lambda *_, **__: None)
+    monkeypatch.setattr("koeha.app.controller.capture", fake_capture)
+    monkeypatch.setattr("koeha.app.controller.capture_application", fake_capture_application)
+
+    controller = Controller()
+    errors = []
+    controller.error.connect(errors.append)
+    controller.start()
+    try:
+        assert stage1_ready.wait(3)
+        assert controller.switch_audio_input("microphone", 4, "USB Mic")
+        assert stage2_ready.wait(3)
+        assert controller.switch_audio_input("application", application=edge)
+        assert stage3_ready.wait(3)
+    finally:
+        controller.stop()
+        controller.thread.join(5)
+
+    assert not controller.thread.is_alive()
+    assert errors == []
+    assert len(recognizer_inits) == 1
+    assert capture_events == [
+        ("open", "system", None, ""),
+        ("close", "system", None, ""),
+        ("open", "microphone", 4, "USB Mic"),
+        ("close", "microphone", 4, "USB Mic"),
+        ("open", "application", edge.pid, edge.name),
+        ("close", "application", edge.pid, edge.name),
+    ]
+    assert decoded == [2100, 3200, 4300]
+
+
+def test_controller_audio_switch_during_loading_opens_latest_source(app, tmp_path, monkeypatch):
+    initializing, release = threading.Event(), threading.Event()
+    opened = []
+
+    class Decoder:
+        device = "cuda"
+
+        def __init__(self, *args, **kwargs):
+            initializing.set()
+            assert release.wait(3)
+
+        def decode(self, _):
+            return ""
+
+        def close(self):
+            pass
+
+    def fake_capture(source, device, stop, device_name=""):
+        opened.append((source, device, device_name))
+        return iter(())
+
+    monkeypatch.setenv("KOEHA_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("koeha.app.controller.is_ready", lambda *_: True)
+    monkeypatch.setattr("koeha.app.controller.Recognizer", Decoder)
+    monkeypatch.setattr("koeha.app.controller.VoiceDetector", lambda *_, **__: None)
+    monkeypatch.setattr("koeha.app.controller.capture", fake_capture)
+
+    controller = Controller()
+    controller.start()
+    try:
+        assert initializing.wait(3)
+        assert controller.switch_audio_input("microphone", 2, "Headset Mic")
+    finally:
+        release.set()
+        controller.thread.join(5)
+
+    assert not controller.thread.is_alive()
+    assert opened == [("microphone", 2, "Headset Mic")]
+
+
+def test_controller_recovers_after_failed_live_audio_switch(app, tmp_path, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    from koeha.audio.applications import Application
+
+    closed_app = Application(9999, r"C:\Closed\app.exe", "Closed App")
+    first_ready = threading.Event()
+    error_emitted = threading.Event()
+    recovered_ready = threading.Event()
+    errors = []
+
+    class Decoder:
+        device = "cuda"
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def decode(self, _):
+            return ""
+
+        def close(self):
+            pass
+
+    def fake_capture(source, device, stop, device_name=""):
+        if source == "system":
+            first_ready.set()
+        else:
+            recovered_ready.set()
+        while not stop.is_set():
+            threading.Event().wait(0.01)
+        if False:
+            yield b""
+
+    def failing_app_capture(application, stop):
+        raise RuntimeError("The selected application closed. Choose an application in Live.")
+        yield b""
+
+    monkeypatch.setenv("KOEHA_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("koeha.app.controller.is_ready", lambda *_: True)
+    monkeypatch.setattr("koeha.app.controller.application_audio_supported", lambda: True)
+    monkeypatch.setattr("koeha.app.controller.Recognizer", Decoder)
+    monkeypatch.setattr("koeha.app.controller.VoiceDetector", lambda *_, **__: None)
+    monkeypatch.setattr("koeha.app.controller.capture", fake_capture)
+    monkeypatch.setattr("koeha.app.controller.capture_application", failing_app_capture)
+
+    controller = Controller()
+
+    def on_error(msg):
+        errors.append(msg)
+        error_emitted.set()
+
+    controller.error.connect(on_error)
+    controller.start()
+    try:
+        assert first_ready.wait(3)
+        assert controller.switch_audio_input("application", application=closed_app)
+        for _ in range(300):
+            if error_emitted.is_set():
+                break
+            QTest.qWait(10)
+        assert error_emitted.is_set()
+        # Session stays alive so the user can pick a working source without reloading models.
+        assert controller.thread.is_alive()
+        assert controller.switch_audio_input("microphone", 3, "USB Mic")
+        assert recovered_ready.wait(3)
+    finally:
+        controller.stop()
+        controller.thread.join(5)
+
+    assert not controller.thread.is_alive()
+    assert errors == ["The selected application closed. Choose an application in Live."]

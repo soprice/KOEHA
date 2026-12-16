@@ -84,7 +84,7 @@ class TranslationControls:
             self.connections.model.setEditText(model)
 
     def show_translation_model_discovery(self, message, loading):
-        self.live_translation_load.setEnabled(not loading)
+        self.live_translation_load.setEnabled(not loading and not getattr(self, "active", False))
         builtin, _, ready = self.connections.builtin_model_status()
         if builtin and not loading:
             self.live_translation_load.setText(tr("Check status" if ready else "Go to Models"))

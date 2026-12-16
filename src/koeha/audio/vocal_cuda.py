@@ -183,7 +183,7 @@ def load_onnx_graph(path: Path | str):
 class CudaVocalSeparator:
     """Isolate singing vocals with Kim Vocal 2 on PyTorch CUDA FP16 (FP32 BatchNorm)."""
 
-    def __init__(self, model_path: Path | str, *, device: str = "cuda"):
+    def __init__(self, model_path: Path | str, *, device: str = "cuda", preloaded_graph=None):
         import torch
 
         if device == "cuda" and not torch.cuda.is_available():
@@ -192,23 +192,33 @@ class CudaVocalSeparator:
         self.device = device
         self.dtype = torch.float16 if device == "cuda" else torch.float32
         self.using_gpu = device == "cuda"
-        self.nodes, raw_weights, self.last_use, self.input_name, self.output_name = load_onnx_graph(model_path)
+        if preloaded_graph is not None:
+            self.nodes, raw_weights, self.last_use, self.input_name, self.output_name = preloaded_graph
+        else:
+            self.nodes, raw_weights, self.last_use, self.input_name, self.output_name = load_onnx_graph(model_path)
         bn_inputs = {
             inp
             for op, ins, _, _ in self.nodes
             if op == "BatchNormalization"
             for inp in ins[1:]
         }
+        conv_weights = {
+            ins[1]
+            for op, ins, _, _ in self.nodes
+            if op in ("Conv", "ConvTranspose") and len(ins) > 1
+        }
         # Keep BatchNorm parameters in FP32 so running variance/eps never lose precision in FP16.
-        self.weights = {
-            name: torch.from_numpy(arr).to(
+        # Convert 4D Conv/ConvTranspose weights to channels_last (NHWC) on CUDA so cuDNN 9 hits
+        # precompiled FP16 Tensor Core kernels immediately instead of slow NCHW runtime JIT.
+        self.weights = {}
+        for name, arr in raw_weights.items():
+            tensor = torch.from_numpy(arr).to(
                 device=device,
                 dtype=torch.float32 if name in bn_inputs else self.dtype,
             )
-            for name, arr in raw_weights.items()
-        }
-        if self.using_gpu:
-            torch.backends.cudnn.benchmark = True
+            if self.using_gpu and name in conv_weights and tensor.ndim == 4:
+                tensor = tensor.contiguous(memory_format=torch.channels_last)
+            self.weights[name] = tensor
 
     def warmup(self) -> None:
         """Warm up cuDNN kernels on a zero chunk so live capture starts without a stall."""
@@ -221,67 +231,99 @@ class CudaVocalSeparator:
         F = torch.nn.functional
 
         x = torch.from_numpy(np.ascontiguousarray(chunk_4ch)).to(device=self.device, dtype=self.dtype)
+        if self.using_gpu and x.ndim == 4:
+            x = x.contiguous(memory_format=torch.channels_last)
         env = {self.input_name: x}
         weights = self.weights
         last_use = self.last_use
-        with torch.inference_mode():
-            for idx, (op, ins, outs, attrs) in enumerate(self.nodes):
-                args = [weights[k] if k in weights else env[k] for k in ins]
-                if op == "Conv":
-                    weight = args[1]
-                    bias = args[2] if len(args) > 2 else None
-                    strides = attrs.get("strides") or (1, 1)
-                    pads = attrs.get("pads") or (0, 0, 0, 0)
-                    dilations = attrs.get("dilations") or (1, 1)
-                    groups = int(attrs.get("group") or 1)
-                    inp = args[0]
-                    if len(pads) == 4 and pads[0] == pads[2] and pads[1] == pads[3]:
-                        out = F.conv2d(
-                            inp, weight, bias, stride=strides, padding=(pads[0], pads[1]),
-                            dilation=dilations, groups=groups,
+        cudnn = getattr(getattr(torch, "backends", None), "cudnn", None)
+        prev_benchmark = getattr(cudnn, "benchmark", None) if self.using_gpu and cudnn is not None else None
+        if prev_benchmark:
+            # Avoid exhaustive cuDNN algorithm benchmarking across dozens of MDX-Net layers on startup.
+            cudnn.benchmark = False
+        try:
+            with torch.inference_mode():
+                for idx, (op, ins, outs, attrs) in enumerate(self.nodes):
+                    args = [weights[k] if k in weights else env[k] for k in ins]
+                    if op == "Conv":
+                        weight = args[1]
+                        bias = args[2] if len(args) > 2 else None
+                        strides = attrs.get("strides") or (1, 1)
+                        pads = attrs.get("pads") or (0, 0, 0, 0)
+                        dilations = attrs.get("dilations") or (1, 1)
+                        groups = int(attrs.get("group") or 1)
+                        inp = args[0]
+                        if len(pads) == 4 and pads[0] == pads[2] and pads[1] == pads[3]:
+                            if self.using_gpu and inp.ndim == 4 and not inp.is_contiguous(
+                                memory_format=torch.channels_last
+                            ):
+                                inp = inp.contiguous(memory_format=torch.channels_last)
+                            out = F.conv2d(
+                                inp, weight, bias, stride=strides, padding=(pads[0], pads[1]),
+                                dilation=dilations, groups=groups,
+                            )
+                        elif len(pads) == 4:
+                            inp = F.pad(inp, (pads[1], pads[3], pads[0], pads[2]))
+                            if self.using_gpu and inp.ndim == 4 and not inp.is_contiguous(
+                                memory_format=torch.channels_last
+                            ):
+                                inp = inp.contiguous(memory_format=torch.channels_last)
+                            out = F.conv2d(
+                                inp, weight, bias, stride=strides, padding=0, dilation=dilations, groups=groups,
+                            )
+                        else:
+                            if self.using_gpu and inp.ndim == 4 and not inp.is_contiguous(
+                                memory_format=torch.channels_last
+                            ):
+                                inp = inp.contiguous(memory_format=torch.channels_last)
+                            out = F.conv2d(
+                                inp, weight, bias, stride=strides, padding=0, dilation=dilations, groups=groups,
+                            )
+                    elif op == "ConvTranspose":
+                        weight = args[1]
+                        bias = args[2] if len(args) > 2 else None
+                        strides = attrs.get("strides") or (1, 1)
+                        pads = attrs.get("pads") or (0, 0, 0, 0)
+                        dilations = attrs.get("dilations") or (1, 1)
+                        groups = int(attrs.get("group") or 1)
+                        out_pad = attrs.get("output_padding") or (0, 0)
+                        pad_pair = (pads[0], pads[1]) if len(pads) >= 2 else (0, 0)
+                        inp = args[0]
+                        if self.using_gpu and inp.ndim == 4 and not inp.is_contiguous(
+                            memory_format=torch.channels_last
+                        ):
+                            inp = inp.contiguous(memory_format=torch.channels_last)
+                        out = F.conv_transpose2d(
+                            inp, weight, bias, stride=strides, padding=pad_pair,
+                            output_padding=out_pad, groups=groups, dilation=dilations,
                         )
-                    elif len(pads) == 4:
-                        inp = F.pad(inp, (pads[1], pads[3], pads[0], pads[2]))
-                        out = F.conv2d(inp, weight, bias, stride=strides, padding=0, dilation=dilations, groups=groups)
+                    elif op == "BatchNormalization":
+                        eps = float(attrs.get("epsilon", 1e-5))
+                        out = F.batch_norm(
+                            args[0].float(), args[3], args[4], args[1], args[2], training=False, eps=eps
+                        ).to(args[0].dtype)
+                    elif op == "Relu":
+                        inplace = ins[0] not in weights and last_use.get(ins[0]) == idx
+                        out = F.relu(args[0], inplace=inplace)
+                    elif op == "MatMul":
+                        out = torch.matmul(args[0], args[1])
+                    elif op == "Add":
+                        out = args[0] + args[1]
+                    elif op == "Mul":
+                        out = args[0] * args[1]
+                    elif op == "Transpose":
+                        perm = attrs["perm"]
+                        out = args[0].permute(*perm).contiguous()
                     else:
-                        out = F.conv2d(inp, weight, bias, stride=strides, padding=0, dilation=dilations, groups=groups)
-                elif op == "ConvTranspose":
-                    weight = args[1]
-                    bias = args[2] if len(args) > 2 else None
-                    strides = attrs.get("strides") or (1, 1)
-                    pads = attrs.get("pads") or (0, 0, 0, 0)
-                    dilations = attrs.get("dilations") or (1, 1)
-                    groups = int(attrs.get("group") or 1)
-                    out_pad = attrs.get("output_padding") or (0, 0)
-                    pad_pair = (pads[0], pads[1]) if len(pads) >= 2 else (0, 0)
-                    out = F.conv_transpose2d(
-                        args[0], weight, bias, stride=strides, padding=pad_pair,
-                        output_padding=out_pad, groups=groups, dilation=dilations,
-                    )
-                elif op == "BatchNormalization":
-                    eps = float(attrs.get("epsilon", 1e-5))
-                    out = F.batch_norm(
-                        args[0].float(), args[3], args[4], args[1], args[2], training=False, eps=eps
-                    ).to(args[0].dtype)
-                elif op == "Relu":
-                    inplace = ins[0] not in weights and last_use.get(ins[0]) == idx
-                    out = F.relu(args[0], inplace=inplace)
-                elif op == "MatMul":
-                    out = torch.matmul(args[0], args[1])
-                elif op == "Add":
-                    out = args[0] + args[1]
-                elif op == "Mul":
-                    out = args[0] * args[1]
-                elif op == "Transpose":
-                    perm = attrs["perm"]
-                    out = args[0].permute(*perm).contiguous()
-                else:
-                    raise ValueError(f"Unsupported op: {op}")
-                env[outs[0]] = out
-                for inp in ins:
-                    if inp in env and last_use.get(inp) == idx and inp != outs[0]:
-                        del env[inp]
-            result = env[self.output_name].float().cpu().numpy()
+                        raise ValueError(f"Unsupported op: {op}")
+                    env[outs[0]] = out
+                    for inp in ins:
+                        if inp in env and last_use.get(inp) == idx and inp != outs[0]:
+                            del env[inp]
+                result = env[self.output_name].contiguous().float().cpu().numpy()
+        finally:
+            if prev_benchmark:
+                cudnn.benchmark = True
         return result
 
     def separate(self, pcm: bytes, rate: int = RATE) -> bytes:

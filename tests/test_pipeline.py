@@ -607,3 +607,40 @@ def test_finding_02_long_pauses_preserve_wall_clock_caption_timestamps(monkeypat
     assert second.end == pytest.approx(4.0 + pause_duration, abs=0.05)
     assert second.pcm.endswith(post_pcm)
     assert not any(second.pcm[:-len(post_pcm)])
+
+
+def test_pipeline_flushes_and_resets_detector_on_source_boundary():
+    decoded = []
+    levels = []
+    resets = []
+
+    class Detector:
+        def __call__(self, _pcm):
+            return True
+
+        def reset(self):
+            resets.append(True)
+
+    class Decoder:
+        def decode(self, pcm):
+            samples = np.frombuffer(pcm, dtype="<i2")
+            decoded.append(int(samples[0]))
+            return f"val-{int(samples[0])}"
+
+    captions = []
+    pipeline = LivePipeline(
+        Settings(mode="sentence"),
+        Decoder(),
+        captions.append,
+        on_level=levels.append,
+        detector=Detector(),
+    )
+    stream = [*signal(0.6, level=2500), None, *signal(0.6, level=4500)]
+    pipeline.run(stream)
+
+    finals = [c for c in captions if c.final]
+    assert [c.id for c in finals] == [1, 2]
+    assert [c.text for c in finals] == ["val-2500", "val-4500"]
+    assert decoded == [2500, 4500]
+    assert len(resets) == 1
+    assert 0.0 in levels

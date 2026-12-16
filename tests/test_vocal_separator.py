@@ -280,6 +280,91 @@ def test_recognizer_routes_shared_worker_vocal_separation(tmp_path, monkeypatch)
     assert "op" not in requests[1]
 
 
+def test_recognizer_forwards_worker_status_updates_before_ready(tmp_path, monkeypatch):
+    import json
+    import queue
+
+    from koeha.models.catalog import by_id
+    from koeha.recognition.recognizer import Recognizer
+
+    class FakeWorker:
+        def __init__(self):
+            self.lines = queue.Queue()
+            self.lines.put(json.dumps({"status": "Loading vocal separator (Kim Vocal 2)"}) + "\n")
+            self.lines.put(json.dumps({"ready": True, "device": "cuda", "vocal_gpu": True}) + "\n")
+            self.stdin = self
+            self.stdout = iter(self.lines.get, None)
+
+        def write(self, line):
+            pass
+
+        def flush(self):
+            pass
+
+        def poll(self):
+            return 0
+
+    fake = FakeWorker()
+    statuses = []
+    kim_path = tmp_path / "Kim_Vocal_2.onnx"
+    kim_path.write_bytes(b"fake-onnx")
+    monkeypatch.setattr("koeha.recognition.recognizer.is_ready", lambda *_: True)
+    monkeypatch.setattr("koeha.recognition.recognizer.external_popen", lambda *_, **__: fake)
+
+    decoder = Recognizer(
+        tmp_path, by_id("cohere-transcribe-2"), "ja", status=statuses.append, vocal_model=kim_path
+    )
+    try:
+        assert decoder.has_worker_vocal is True
+        assert statuses == ["Loading recognition model", "Loading vocal separator (Kim Vocal 2)"]
+    finally:
+        decoder.close()
+        fake.lines.put(None)
+
+
+def test_worker_vocal_separator_falls_back_to_eq_while_worker_warms_up(tmp_path, monkeypatch):
+    import json
+    import queue
+
+    from koeha.models.catalog import by_id
+    from koeha.recognition.recognizer import Recognizer, WorkerVocalSeparator
+
+    t = np.arange(1600, dtype=np.float32) / 16000.0
+    raw_pcm = np.rint(6000 * np.sin(2 * np.pi * 600 * t)).astype("<i2").tobytes()
+
+    class FakeWorker:
+        def __init__(self):
+            self.lines = queue.Queue()
+            self.lines.put(json.dumps({"ready": True, "device": "cuda", "vocal_gpu": True}) + "\n")
+            self.stdin = self
+            self.stdout = iter(self.lines.get, None)
+
+        def write(self, line):
+            req = json.loads(line)
+            if req.get("op") == "separate":
+                self.lines.put(json.dumps({"bypass": True, "unavailable": False}) + "\n")
+
+        def flush(self):
+            pass
+
+        def poll(self):
+            return 0
+
+    fake = FakeWorker()
+    kim_path = tmp_path / "Kim_Vocal_2.onnx"
+    kim_path.write_bytes(b"fake-onnx")
+    monkeypatch.setattr("koeha.recognition.recognizer.is_ready", lambda *_: True)
+    monkeypatch.setattr("koeha.recognition.recognizer.external_popen", lambda *_, **__: fake)
+
+    decoder = Recognizer(tmp_path, by_id("cohere-transcribe-2"), "ja", vocal_model=kim_path)
+    try:
+        sep = WorkerVocalSeparator(decoder)
+        assert sep.separate(raw_pcm) == filter_vocal_band(raw_pcm)
+    finally:
+        decoder.close()
+        fake.lines.put(None)
+
+
 def test_cuda_vocal_onnx_graph_parser_reads_nodes_weights_and_last_use(tmp_path):
     from koeha.audio.vocal_cuda import load_onnx_graph
 
@@ -316,3 +401,79 @@ def test_cuda_vocal_onnx_graph_parser_reads_nodes_weights_and_last_use(tmp_path)
     assert [op for op, *_ in nodes] == ["Relu", "Add"]
     np.testing.assert_allclose(weights["bias"], bias)
     assert last_use == {"input": 0, "h1": 1}
+
+
+def test_ensure_kim_vocal_2_uses_verified_receipt_and_rechecks_if_modified(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_download(url, target, expected, *args, **kwargs):
+        calls.append(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"verified-onnx-data")
+
+    monkeypatch.setattr(vocal, "download", fake_download)
+    path = vocal.ensure_kim_vocal_2(tmp_path)
+    assert path == vocal.kim_vocal_2_path(tmp_path)
+    assert len(calls) == 1
+
+    # Second start skips re-hashing because the verified receipt matches file size & SHA.
+    assert vocal.ensure_kim_vocal_2(tmp_path) == path
+    assert len(calls) == 1
+
+    # Changing file size invalidates the receipt and triggers verification again.
+    path.write_bytes(b"corrupted")
+    assert vocal.ensure_kim_vocal_2(tmp_path) == path
+    assert len(calls) == 2
+
+
+def test_cuda_vocal_separator_preloaded_graph_and_channels_last_accuracy(tmp_path):
+    torch = pytest.importorskip("torch")
+    from koeha.audio.vocal_cuda import CudaVocalSeparator
+
+    rng = np.random.default_rng(42)
+    conv_w = rng.normal(0, 0.2, size=(8, 4, 3, 3)).astype(np.float32)
+    conv_b = rng.normal(0, 0.1, size=(8,)).astype(np.float32)
+    bn_scale = np.ones((8,), dtype=np.float32)
+    bn_bias = np.zeros((8,), dtype=np.float32)
+    bn_mean = np.zeros((8,), dtype=np.float32)
+    bn_var = np.ones((8,), dtype=np.float32)
+    proj = rng.normal(0, 0.2, size=(16, 16)).astype(np.float32)
+    convt_w = rng.normal(0, 0.2, size=(8, 4, 2, 2)).astype(np.float32)
+
+    nodes = [
+        ("Conv", ("x", "conv_w", "conv_b"), ("c1",), {"pads": (1, 1, 1, 1), "strides": (2, 2)}),
+        ("BatchNormalization", ("c1", "bn_s", "bn_b", "bn_m", "bn_v"), ("b1",), {"epsilon": 1e-5}),
+        ("Relu", ("b1",), ("r1",), {}),
+        ("Transpose", ("r1",), ("t1",), {"perm": (0, 1, 3, 2)}),
+        ("MatMul", ("t1", "proj"), ("m1",), {}),
+        ("Transpose", ("m1",), ("t2",), {"perm": (0, 1, 3, 2)}),
+        ("ConvTranspose", ("t2", "convt_w"), ("y",), {"strides": (2, 2), "pads": (0, 0, 0, 0)}),
+    ]
+    weights = {
+        "conv_w": conv_w, "conv_b": conv_b,
+        "bn_s": bn_scale, "bn_b": bn_bias, "bn_m": bn_mean, "bn_v": bn_var,
+        "proj": proj, "convt_w": convt_w,
+    }
+    last_use = {"x": 0, "c1": 1, "b1": 2, "r1": 3, "t1": 4, "m1": 5, "t2": 6}
+    graph = (nodes, weights, last_use, "x", "y")
+
+    sample = rng.normal(0, 0.5, size=(1, 4, 32, 16)).astype(np.float32)
+    cpu_sep = CudaVocalSeparator(tmp_path / "unused.onnx", device="cpu", preloaded_graph=graph)
+    cpu_out = cpu_sep._run_chunk(sample)
+    assert cpu_out.shape == sample.shape
+    assert cpu_out.flags["C_CONTIGUOUS"]
+
+    if torch.cuda.is_available():
+        prev_bench = torch.backends.cudnn.benchmark
+        torch.backends.cudnn.benchmark = True
+        try:
+            gpu_sep = CudaVocalSeparator(tmp_path / "unused.onnx", device="cuda", preloaded_graph=graph)
+            assert gpu_sep.weights["conv_w"].is_contiguous(memory_format=torch.channels_last)
+            assert gpu_sep.weights["convt_w"].is_contiguous(memory_format=torch.channels_last)
+            gpu_out = gpu_sep._run_chunk(sample)
+            assert torch.backends.cudnn.benchmark is True
+        finally:
+            torch.backends.cudnn.benchmark = prev_bench
+        assert gpu_out.shape == sample.shape
+        assert gpu_out.flags["C_CONTIGUOUS"]
+        np.testing.assert_allclose(gpu_out, cpu_out, atol=1e-2, rtol=2e-2)

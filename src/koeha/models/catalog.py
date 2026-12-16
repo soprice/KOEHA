@@ -63,6 +63,7 @@ QWEN_FILES = {
 }
 BUILTIN_TRANSLATION_MODEL_ID = "gemma-4-e4b-uncensored-hauhaucs-aggressive"
 BUILTIN_TRANSLATION_E2B_MODEL_ID = "gemma-4-e2b-uncensored-hauhaucs-aggressive"
+BUILTIN_TRANSLATION_QWEN35_4B_MODEL_ID = "qwen3.5-4b-uncensored-hauhaucs-aggressive"
 GEMMA4_E4B_FILES = {
     "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf":
         "d0027dd3a9128d9323e9f282c8bf010a8526c46477584535991dc1a869b56e96",
@@ -71,7 +72,21 @@ GEMMA4_E2B_FILES = {
     "Gemma-4-E2B-Uncensored-HauhauCS-Aggressive-Q4_K_P.gguf":
         "aa866c1e514468f3d0f33971679d63c11b7c9c47acddd1cc5785fc467e52c21d",
 }
+QWEN35_4B_FILES = {
+    "Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf":
+        "79e28ecacf84e75b6056cf4059636d435aa9eb67795780f7b7dbc7d32a962741",
+}
 TRANSLATION_MODELS = (
+    Model(
+        BUILTIN_TRANSLATION_QWEN35_4B_MODEL_ID,
+        "Qwen 3.5 4B · Uncensored Q4_K_M (6 GB GPU)",
+        "HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive",
+        "c09cdbcdb1fefad6d335809d445621b5f5ba0c6e",
+        "llama-cuda",
+        (),
+        "Apache-2.0",
+        "2.71 GB · Built-in translation",
+    ),
     Model(
         BUILTIN_TRANSLATION_E2B_MODEL_ID,
         "Gemma 4 E2B · Uncensored Q4_K_P (6 GB GPU)",
@@ -470,6 +485,8 @@ def _model_files(model, entries):
         return dict(GEMMA4_E4B_FILES)
     if model.id == BUILTIN_TRANSLATION_E2B_MODEL_ID:
         return dict(GEMMA4_E2B_FILES)
+    if model.id == BUILTIN_TRANSLATION_QWEN35_4B_MODEL_ID:
+        return dict(QWEN35_4B_FILES)
     selected = {}
     for entry in entries:
         name = entry["rfilename"]

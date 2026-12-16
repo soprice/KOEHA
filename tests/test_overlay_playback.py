@@ -240,3 +240,31 @@ def test_smart_dual_queue_catch_up_caps_backlog_and_idle_hides(monkeypatch):
     now = 6.0
     pb._on_idle_timeout()
     assert views[-1].idle_hidden is True
+
+
+def test_smart_dual_discard_clears_false_positive_preview_without_dropping_committed(monkeypatch):
+    now = 0.0
+    monkeypatch.setattr(playback, "time", SimpleNamespace(monotonic=lambda: now))
+    views = []
+    pb = playback.OverlayPlayback(
+        views.append,
+        delay=0.0,
+        flow="smart_dual",
+        live_mode="full",
+        translation_enabled=True,
+        min_display_seconds=1.5,
+    )
+    pb.receive(Caption(1, 0, 2, "first line", True, "first translation", translation_draft=False, translated_source="first line"))
+    pb.receive(Caption(2, 4, 5.4, "draft noise", False, "draft translation", translation_draft=True, translated_source="draft noise"))
+    assert views[-1].original == "first line"
+    assert views[-1].live_original == "draft noise"
+    assert views[-1].live_translation == "draft translation"
+
+    pb.discard(2)
+    assert views[-1].original == "first line"
+    assert views[-1].translation == "first translation"
+    assert views[-1].live_original == ""
+    assert views[-1].live_translation == ""
+    # Stale draft for discarded utterance 2 must not reappear.
+    pb.receive(Caption(2, 4, 5.8, "draft noise", False, "draft translation", translation_draft=True, translated_source="draft noise"))
+    assert views[-1].live_original == ""

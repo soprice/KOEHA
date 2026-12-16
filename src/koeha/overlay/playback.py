@@ -265,6 +265,28 @@ class OverlayPlayback(QObject):
         self.idle_hidden = True
         self._deliver(OverlayView(idle_hidden=True))
 
+    def discard(self, caption_id):
+        """Drop an utterance that finalized empty so stale previews do not linger on screen."""
+        changed = False
+        self.last_id = max(self.last_id, caption_id)
+        if caption_id in self.pending:
+            del self.pending[caption_id]
+            changed = True
+        if self.live_caption is not None and self.live_caption.id == caption_id:
+            self.live_caption = None
+            self.live_stable = ""
+            changed = True
+        if self.queued_preview is not None and self.queued_preview.id == caption_id:
+            self.queued_preview = None
+            self.queued_preview_stable = ""
+            changed = True
+        if self.current is not None and self.current.id == caption_id and not self.current.final:
+            self.current = None
+            changed = True
+        if changed:
+            self._emit_view()
+            self._advance()
+
     def receive(self, caption, latest=None, *, stable=""):
         if self.flow == OVERLAY_FLOW_LIVE_SINGLE:
             self._receive_single(caption, latest, stable=stable)

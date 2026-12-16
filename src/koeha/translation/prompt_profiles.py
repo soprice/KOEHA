@@ -17,7 +17,11 @@ SUBTITLE_REQUEST_INSTRUCTION = (
 )
 
 TARGET_LANGUAGE_HINTS = {
-    "th": "Output language MUST be Thai script (ภาษาไทย) only. Do not answer or translate into English.",
+    "th": (
+        "Output language MUST be Thai script (ภาษาไทย) only. Do not answer or translate into English. "
+        "Avoid gendered sentence-ending particles (ครับ, ค่ะ, คะ, ฮะ) unless the speaker's gender is "
+        "specified in the prompt or scene context; use neutral Thai phrasing instead."
+    ),
     "ja": "Output language MUST be Japanese (日本語) only.",
     "en": "Output language MUST be English only.",
     "zh": "Output language MUST be Chinese (中文) only.",

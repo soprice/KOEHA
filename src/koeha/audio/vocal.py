@@ -1,4 +1,5 @@
 """Realtime vocal separation using UVR MDX-Net (Kim Vocal 2) via ONNX Runtime."""
+import json
 import os
 from pathlib import Path
 
@@ -64,13 +65,48 @@ def kim_vocal_2_path(root: Path) -> Path:
     return Path(root) / KIM_VOCAL_2_RELPATH
 
 
+def _kim_vocal_2_receipt(target: Path) -> Path:
+    return target.with_name(target.name + ".verified.json")
+
+
+def _has_verified_receipt(target: Path) -> bool:
+    if not target.is_file():
+        return False
+    try:
+        record = json.loads(_kim_vocal_2_receipt(target).read_text(encoding="utf-8"))
+        return (
+            isinstance(record, dict)
+            and record.get("sha256") == KIM_VOCAL_2_SHA256
+            and record.get("size") == target.stat().st_size
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def _write_verified_receipt(target: Path) -> None:
+    try:
+        receipt = _kim_vocal_2_receipt(target)
+        partial = receipt.with_suffix(".tmp")
+        partial.write_text(
+            json.dumps({"sha256": KIM_VOCAL_2_SHA256, "size": target.stat().st_size}),
+            encoding="utf-8",
+        )
+        os.replace(partial, receipt)
+    except OSError:
+        pass
+
+
 def ensure_kim_vocal_2(root: Path, report=None, cancel=lambda: False) -> Path:
-    """Download and SHA256-verify Kim_Vocal_2.onnx if not already cached locally."""
+    """Download and SHA256-verify Kim_Vocal_2.onnx if not already cached and verified locally."""
     target = kim_vocal_2_path(root)
+    if _has_verified_receipt(target):
+        return target
     if report is None:
         download(KIM_VOCAL_2_URL, target, KIM_VOCAL_2_SHA256, cancel=cancel, label="Kim Vocal 2")
     else:
         download(KIM_VOCAL_2_URL, target, KIM_VOCAL_2_SHA256, report, cancel, label="Kim Vocal 2")
+    if target.is_file():
+        _write_verified_receipt(target)
     return target
 
 

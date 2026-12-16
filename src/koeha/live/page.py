@@ -30,6 +30,7 @@ from koeha.core.languages import SPOKEN_LANGUAGE_CHOICES, TARGET_LANGUAGE_CHOICE
 from koeha.core.settings import MUSIC_VOCAL_VAD, SPEECH_VAD
 from koeha.live.prompt_picker import QuickPromptPicker
 from koeha.models.catalog import MODELS, by_id, is_ready
+from koeha.recognition.recognizer import CPU_NOTICE
 from koeha.translation.connection_profiles import HTTP_WARNING, uses_remote_http
 from koeha.ui.components import (
     ElidedChipButton,
@@ -128,6 +129,14 @@ def merge_caption(previous, caption):
             )
         return previous
     if not caption.translation and not caption.translation_error:
+        if not caption.text:
+            return replace(
+                caption,
+                translation="",
+                translation_error="",
+                translation_draft=False,
+                translated_source="",
+            )
         return replace(
             caption,
             translation=previous.translation,
@@ -277,6 +286,7 @@ class LivePage:
             settings.source,
         )
         self.device = choices([])
+        self.device.opening.connect(self._refresh_device_choices)
         self.application_picker = choices([])
         self.application_picker.setPlaceholderText(tr("Choose an application"))
         self.application_picker.opening.connect(self.refresh_applications)
@@ -367,6 +377,7 @@ class LivePage:
                 if widget is self.device:
                     self.device_label = field_label
             if title == "AUDIO INPUT":
+                self.audio_input_panel = panel
                 self.application_fields = QWidget()
                 app_layout = QVBoxLayout(self.application_fields)
                 app_layout.setContentsMargins(0, 0, 0, 0)
@@ -385,8 +396,10 @@ class LivePage:
                 panel_layout.addWidget(self.application_fields)
                 self.application_fields.hide()
             if title == "RECOGNITION":
+                self.recognition_panel = panel
                 panel_layout.addWidget(label(VAD_PROFILE_HELP, "muted"))
             if title == "TRANSLATION":
+                self.translation_panel = panel
                 status_row = QHBoxLayout()
                 status_row.addWidget(self.live_translation_status, 1)
                 status_row.addWidget(self.live_translation_load, alignment=Qt.AlignmentFlag.AlignTop)
@@ -439,7 +452,11 @@ class LivePage:
             self.live_translation_model,
         ):
             combo.currentIndexChanged.connect(self.update_summary)
-        self.source.currentIndexChanged.connect(self.refresh_devices)
+        self.source.currentIndexChanged.connect(self.on_audio_source_changed)
+        self.device.currentIndexChanged.connect(self.apply_live_audio_input)
+        self.device.activated.connect(self.apply_live_audio_input)
+        self.application_picker.currentIndexChanged.connect(self.apply_live_audio_input)
+        self.application_picker.activated.connect(self.apply_live_audio_input)
         layout.addWidget(self.input_controls)
 
         # Compact single-line recap + live prompt selector shown only when the Configure drawer is folded.
@@ -658,6 +675,27 @@ class LivePage:
         if hasattr(self, "stage_meta"):
             self.stage_meta.setText(f"{model_short} · {target_short} · {prompt_name}")
 
+    def _populate_devices(self, preferred_index, preferred_name):
+        with QSignalBlocker(self.device):
+            self.device.clear()
+            self.device.addItem(tr("System default"), None)
+            try:
+                for device in devices(self.source.currentData()):
+                    self.device.addItem(device.name, device.index)
+                # Device indexes shift when hardware changes; the saved name identifies the device.
+                if preferred_index is None:
+                    selected = -1
+                elif preferred_name:
+                    selected = self.device.findText(preferred_name, Qt.MatchFlag.MatchExactly)
+                else:
+                    selected = self.device.findData(preferred_index)
+                if selected > 0:
+                    self.device.setCurrentIndex(selected)
+            except Exception as error:
+                self.show_error("Audio devices: " + str(error))
+        self.device.setToolTip(self.device.currentText())
+        self.update_summary()
+
     def refresh_devices(self):
         by_app = self.source.currentData() == "application"
         self.device_label.setVisible(not by_app)
@@ -666,24 +704,45 @@ class LivePage:
         if by_app:
             self.refresh_applications()
             return
-        self.device.clear()
-        self.device.addItem(tr("System default"), None)
-        try:
-            for device in devices(self.source.currentData()):
-                self.device.addItem(device.name, device.index)
-            # Device indexes shift when hardware changes; the saved name identifies the device.
-            settings = self.controller.settings
-            if settings.device is None:
-                selected = -1
-            elif settings.device_name:
-                selected = self.device.findText(settings.device_name, Qt.MatchFlag.MatchExactly)
-            else:
-                selected = self.device.findData(settings.device)
-            if selected > 0:
-                self.device.setCurrentIndex(selected)
-        except Exception as error:
-            self.show_error("Audio devices: " + str(error))
-        self.update_summary()
+        settings = self.controller.settings
+        self._populate_devices(settings.device, settings.device_name)
+
+    def _refresh_device_choices(self):
+        if self.source.currentData() == "application":
+            return
+        current_index = self.device.currentData()
+        current_name = self.device.currentText() if current_index is not None else ""
+        self._populate_devices(current_index, current_name)
+
+    def on_audio_source_changed(self):
+        self.refresh_devices()
+        self.apply_live_audio_input()
+
+    def apply_live_audio_input(self):
+        if not self.active or self.phase == "STOPPING":
+            return
+        source = self.source.currentData()
+        if source == "application":
+            application = self.application_picker.currentData()
+            if application is None:
+                if application_audio_supported() and self.application_picker.count() > 0:
+                    self.application_status.setText(tr("Choose an application to switch audio input."))
+                    self.application_status.setVisible(True)
+                return
+            if self.controller.switch_audio_input("application", application=application):
+                if self.application_status.text() == tr("Choose an application to switch audio input."):
+                    self.application_status.clear()
+                    self.application_status.setVisible(False)
+                if self.banner.isVisible() and self.banner.text() != tr(CPU_NOTICE):
+                    self.banner.hide()
+                self.remember(source="application", application_path=application.executable)
+            return
+        device = self.device.currentData()
+        device_name = self.device.currentText() if device is not None else ""
+        if self.controller.switch_audio_input(source, device, device_name):
+            if self.banner.isVisible() and self.banner.text() != tr(CPU_NOTICE):
+                self.banner.hide()
+            self.remember(source=source, device=device, device_name=device_name)
 
     def refresh_applications(self):
         chosen = self.application_picker.currentData()
@@ -724,6 +783,8 @@ class LivePage:
             message = tr("Application audio requires Windows build 20348 or later.")
         elif not message and not available:
             message = tr("Open an app, then refresh the list.")
+        elif not message and self.active and selected < 0:
+            message = tr("Choose an application to switch audio input.")
         self.application_status.setText(message)
         self.application_status.setVisible(bool(message))
         self.update_summary()
@@ -913,6 +974,16 @@ class LivePage:
         if hasattr(self, "stage_view"):
             self.stage_view.setHtml(_obsidian_empty_html(title, hint))
 
+    def _sync_live_controls(self):
+        locked = self.active
+        can_switch_audio = (not self.active) or (self.phase != "STOPPING")
+        self.audio_input_panel.setEnabled(can_switch_audio)
+        self.recognition_panel.setEnabled(not locked)
+        for widget in (self.provider, self.target, self.live_translation_model, self.live_translation_load):
+            widget.setEnabled(not locked)
+        self.mode.setEnabled(not locked)
+        self.mode.setVisible(not locked)
+
     def on_running(self, active):
         self.active = active
         self.start_button.setEnabled(True)
@@ -922,13 +993,11 @@ class LivePage:
         self.start_button.setObjectName("stop" if active else "primary")
         self.start_button.style().unpolish(self.start_button)
         self.start_button.style().polish(self.start_button)
+        self._sync_live_controls()
         if active:
             # Fold the setup away so the transcript gets the room; restore the user's choice afterwards.
             self.setup_was_open = self.setup_button.isChecked()
             self.setup_button.setChecked(False)
-            self.input_controls.setEnabled(False)
-            self.mode.setEnabled(False)
-            self.mode.setVisible(False)
             self.level_widget.setVisible(self.workspace_width() >= 860)
             self.banner.hide()
             self.lines.clear()
@@ -940,9 +1009,6 @@ class LivePage:
                 self.overlay.show()
                 self.overlay_button.setChecked(True)
         else:
-            self.input_controls.setEnabled(True)
-            self.mode.setEnabled(True)
-            self.mode.setVisible(True)
             self.level_widget.setVisible(False)
             self.clear_live_overlay()
             if getattr(self, "setup_was_open", False):
@@ -960,8 +1026,12 @@ class LivePage:
         self.state_label.setToolTip(tr(status))
         self.state_dot.setStyleSheet(f"color:{PHASE_COLORS[phase]}; font-size:11px;")
         self.state_pulse.set_active(phase != "READY")
-        if changed and self.active and phase == "STOPPING":
-            self.clear_live_overlay()
+        if changed and self.active:
+            self._sync_live_controls()
+            if phase == "STOPPING":
+                self.clear_live_overlay()
+            elif phase == "LIVE" and hasattr(self, "refresh_vram_telemetry"):
+                self.refresh_vram_telemetry()
         self.show_elapsed()
         self.update_activity()
         if changed:
@@ -980,7 +1050,11 @@ class LivePage:
 
     def render_transcript(self):
         """Render the latest captions across Original, Translation, and Focus Stage views."""
-        visible = [self.lines[key] for key in sorted(self.lines)][-10:]
+        visible = [
+            self.lines[key]
+            for key in sorted(self.lines)
+            if self.lines[key].text or self.lines[key].translation or self.lines[key].translation_error
+        ][-10:]
         translation_off = self.target.currentData() == "off"
 
         def block(c, translated=False):
@@ -1112,8 +1186,15 @@ class LivePage:
             self.lines.pop(old, None)
             self.stability.pop(old, None)
         self.render_transcript()
-        visible = [self.lines[key] for key in sorted(self.lines)][-10:]
-        if visible and self.active and self.phase != "STOPPING":
-            last = visible[-1]
-            stable = self.stability[caption.id].stable if caption.id in self.stability else ""
-            self.overlay_playback.receive(caption, last, stable=stable)
+        visible = [
+            self.lines[key]
+            for key in sorted(self.lines)
+            if self.lines[key].text or self.lines[key].translation or self.lines[key].translation_error
+        ][-10:]
+        if self.active and self.phase != "STOPPING":
+            if caption.text or caption.translation or caption.translation_error:
+                last = visible[-1] if visible else caption
+                stable = self.stability[caption.id].stable if caption.id in self.stability else ""
+                self.overlay_playback.receive(caption, last, stable=stable)
+            elif caption.final:
+                self.overlay_playback.discard(caption.id)
