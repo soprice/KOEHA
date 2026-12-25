@@ -45,7 +45,11 @@ Always rebuild after changing the version. Reusing a preview installer for
 a stable tag would leave the app offering the same update after restart.
 
 If you update Qt, Qt for Python, or PyAV, update `scripts/release-sources.json` and
-verify that the release includes the matching third-party source archive.
+verify that the release includes the matching third-party source archive. The
+Windows release workflow reuses individual archives from the last stable release
+only when they match the current manifest's SHA-256. To do this locally, run
+`uv run python scripts/collect_release_sources.py --previous PATH_TO_SOURCE_ZIP`.
+Keep the previous release available until the new one has been verified.
 
 When branch protection is available, require the **validate** job from **Windows
 CI** before merging changes to `main`. Use your GitHub-provided noreply address
