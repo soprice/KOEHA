@@ -163,17 +163,24 @@ def capture(source: str, device: int | None, stop, device_name: str = "", *, clo
                             stream_callback=received)
         idle = IdleFill(now(), enabled=source == "system")
         try:
-            while not stop.is_set():
-                if errors:
+            while True:
+                # The callback stops accepting new audio on switch. Consume its backlog
+                # without waiting for another callback before flushing the resampler.
+                draining = stop.is_set()
+                if errors and not draining:
                     raise errors[0]
                 try:
-                    arrived, pcm = pending.get(timeout=POLL_SECONDS)
+                    arrived, pcm = pending.get(timeout=0 if draining else POLL_SECONDS)
                 except Empty:
+                    if draining:
+                        break
+                    if stop.is_set():
+                        continue
                     if errors:
                         raise errors[0]
                     active = stream.is_active()
                     if stop.is_set():  # A requested switch also makes the old stream inactive.
-                        break
+                        continue
                     if not active:
                         raise RuntimeError("The audio device stopped delivering input")
                     samples = idle.due(now())

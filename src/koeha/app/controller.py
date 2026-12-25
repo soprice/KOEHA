@@ -414,6 +414,9 @@ class Controller(QObject):
                     if self.stop_event.is_set():
                         return
                     yield frame
+                # Process loopback reaches EOF when an already-open application exits.
+                if switched and current.source == "application" and not source_stop.is_set():
+                    failed_error = RuntimeError("The selected application closed. Choose an application in Live.")
             except Exception as error:
                 if self.stop_event.is_set():
                     return

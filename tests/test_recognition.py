@@ -506,7 +506,7 @@ def test_controller_audio_switch_during_loading_opens_latest_source(app, tmp_pat
     assert opened == [("microphone", 2, "Headset Mic")]
 
 
-@pytest.mark.parametrize("when", ["startup", "loading", "listening"])
+@pytest.mark.parametrize("when", ["startup", "loading", "listening", "after_open"])
 def test_controller_recovers_only_after_failed_audio_switch(app, tmp_path, monkeypatch, when):
     from PySide6.QtTest import QTest
 
@@ -544,8 +544,11 @@ def test_controller_recovers_only_after_failed_audio_switch(app, tmp_path, monke
             yield b""
 
     def failing_app_capture(application, stop):
+        if when == "after_open":
+            # Process loopback ends normally if the selected process exits during capture.
+            yield bytes(640)
+            return
         raise RuntimeError("The selected application closed. Choose an application in Live.")
-        yield b""
 
     monkeypatch.setenv("KOEHA_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("koeha.app.controller.is_ready", lambda *_: True)
