@@ -104,7 +104,22 @@ jobs:
           Write-Output "Upgrade from $env:UPGRADE_BASELINE to $env:RELEASE_TAG preserved settings, models and user-owned files."
       - name: Collect corresponding sources for bundled libraries
         shell: pwsh
-        run: uv run --no-sync python scripts/collect_release_sources.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $options = @()
+          if ($env:UPGRADE_BASELINE) {
+            $name = 'KOEHA-Third-Party-Source.zip'
+            $cache = Join-Path $env:RUNNER_TEMP 'koeha-source-cache'
+            gh release download $env:UPGRADE_BASELINE --pattern $name --dir $cache
+            if ($LASTEXITCODE -eq 0) {
+              $options = @('--previous', (Join-Path $cache $name))
+            } else {
+              Write-Warning 'Previous sources unavailable. Downloading from upstream.'
+            }
+          }
+          uv run --no-sync python scripts/collect_release_sources.py @options
+          if ($LASTEXITCODE -ne 0) { throw 'Source collection failed' }
       - name: Verify deliverables and produce SHA-256 checksums
         shell: pwsh
         run: |
