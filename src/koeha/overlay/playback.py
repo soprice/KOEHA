@@ -88,7 +88,6 @@ class OverlayPlayback(QObject):
         self.live_caption = None
         self.live_stable = ""
         self.queued_preview = None
-        self.queued_preview_stable = ""
         self.current_finalized_at = 0.0
         self.last_activity_at = 0.0
         self.idle_hidden = False
@@ -145,6 +144,9 @@ class OverlayPlayback(QObject):
 
         if flow_changed:
             self.timer.stop()
+            # Only Live Single holds a preview behind the current reading time.
+            # Re-entering it uses the latest transcript, never the previous hold.
+            self.queued_preview = None
             if self.flow == OVERLAY_FLOW_LIVE_SINGLE:
                 self.pending.clear()
                 self.live_caption = None
@@ -282,7 +284,6 @@ class OverlayPlayback(QObject):
             changed = True
         if self.queued_preview is not None and self.queued_preview.id == caption_id:
             self.queued_preview = None
-            self.queued_preview_stable = ""
             changed = True
         if self.current is not None and self.current.id == caption_id and not self.current.final:
             self.current = None
@@ -293,11 +294,11 @@ class OverlayPlayback(QObject):
 
     def receive(self, caption, latest=None, *, stable=""):
         if self.flow == OVERLAY_FLOW_LIVE_SINGLE:
-            self._receive_single(caption, latest, stable=stable)
+            self._receive_single(caption, latest)
             return
         self._receive_queued(caption, stable=stable)
 
-    def _receive_single(self, caption, latest=None, *, stable=""):
+    def _receive_single(self, caption, latest=None):
         now = time.monotonic()
         target = caption if caption is not None else latest
         if target is None:
@@ -351,7 +352,6 @@ class OverlayPlayback(QObject):
                 )
             if now < hold_until:
                 self.queued_preview = target
-                self.queued_preview_stable = stable
                 self._schedule_timer_until(hold_until, now)
                 return
 
@@ -436,7 +436,6 @@ class OverlayPlayback(QObject):
             self.live_stable = ""
         if self.queued_preview and self.queued_preview.id <= self.last_id:
             self.queued_preview = None
-            self.queued_preview_stable = ""
         self._emit_view()
 
     def _schedule_timer_until(self, due, now):

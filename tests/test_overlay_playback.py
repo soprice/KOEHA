@@ -326,3 +326,18 @@ def test_switching_overlay_flow_skips_empty_final(studio):
     studio.on_caption(Caption(2, 1, 2, "", True))
     studio.update_overlay_style({"overlay_timing": "live_single"})
     assert studio.overlay.canvas.original == "first"
+
+
+def test_leaving_live_single_drops_held_preview_before_it_can_replace_newer_text(app):
+    views = []
+    pb = playback.OverlayPlayback(views.append, flow="live_single", translation_enabled=False)
+    pb.receive(Caption(1, 0, 1, "first", True))
+    preview = Caption(2, 1, 2, "early", False)
+    pb.receive(preview)
+    assert pb.queued_preview == preview
+    pb.configure(flow="smart_dual", latest=preview)
+    newer = replace(preview, text="early morning", end=3)
+    pb.receive(newer)
+    pb.configure(flow="live_single", latest=newer)
+    assert views[-1].original == newer.text
+    assert pb.queued_preview is None

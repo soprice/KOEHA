@@ -48,6 +48,36 @@ def test_slow_draft_cannot_replace_final(monkeypatch):
     assert len(output) == 1 and output[0].final
 
 
+def test_empty_preview_invalidates_inflight_draft_and_allows_same_text_again(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+    output = []
+    translator = Translator(Settings(target="th"), output.append, list().append, url_override="http://localhost")
+
+    def translate(*_):
+        started.set()
+        assert release.wait(3)
+        return "คำแปล"
+
+    monkeypatch.setattr(translator, "_post_chat", translate)
+    try:
+        translator.submit(Caption(1, 0, 1, "speech", False))
+        assert started.wait(3)
+        translator.submit(Caption(1, 0, 2, "", False))
+        release.set()
+        translator.draft_future.result(timeout=3)
+        assert not output
+
+        translator.submit(Caption(1, 0, 3, "speech", False))
+        translator.draft_future.result(timeout=3)
+        assert [caption.end for caption in output] == [3]
+        translator.submit(Caption(1, 0, 4, "", True))
+        assert translator.last_committed == 1
+        assert not translator.source_history
+    finally:
+        release.set()
+        translator.close()
+
+
 def test_close_cancels_unfinished_translations_in_order_after_grace(monkeypatch):
     monkeypatch.setattr("koeha.translation.translator.get_key", lambda _: "")
     started = threading.Event()
