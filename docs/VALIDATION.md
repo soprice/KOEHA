@@ -1,5 +1,38 @@
 # Validation
 
+## Live input and FloaSub
+
+### Automated checks on Windows
+
+Python 3.12 with PyTorch 2.9.1 CPU passed all 472 tests. On Python 3.13,
+both the standard and Microsoft Store installations passed 471 tests and
+skipped the optional PyTorch test. Ruff and the wheel build passed.
+Offscreen Qt checks covered English and Thai at 920 × 650 and 1220 × 840.
+
+The suite uses synthetic samples, simulated capture devices and a small
+mock download to exercise cache corruption. Physical capture and CUDA
+inference still need a separate run.
+
+### Hardware checklist
+
+Use test speech and a temporary session. Record the Windows build, audio sample
+rates, recognition model, translation backend and GPU driver with the results.
+Keep recordings, credentials and device identifiers out of public reports.
+
+- [ ] Switch between system audio, a microphone and a running application while
+  speaking. Check that the last words from one input stay with that input,
+  the next line starts cleanly and the recognizer stays loaded.
+- [ ] During model loading, switch to a test application and close it before
+  capture starts. Select a working input after the error. Confirm transcription
+  resumes in the same session. Repeat the switch while already listening.
+- [ ] With delayed translations, compare Smart Dual and Committed Only against
+  the transcript. A discarded noise preview must leave earlier translations
+  intact. Switch to Live Single and check that cleared drafts stay hidden.
+- [ ] Start Music/Vocal twice with a valid cached Kim Vocal 2 model. Check
+  startup time, verify that no model download occurs and confirm which backend
+  runs separation. On a CUDA machine, also check the shared worker and VRAM
+  release after Stop.
+
 ## FloaSub and application audio · 2026-11-17
 
 On Windows 11 Pro (build 26300), Ruff passed and Pytest passed all 362 tests on
