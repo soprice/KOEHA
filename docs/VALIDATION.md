@@ -1,5 +1,35 @@
 # Validation
 
+## Published Windows update · v0.2.7 · 2026-12-25
+
+**Live GitHub release.** The [v0.2.7 release](https://github.com/soprice/KOEHA/releases/tag/v0.2.7)
+points to `434b845`. The test used the unmodified Windows 0.2.7rc1 installer
+from [the RC build](https://github.com/soprice/KOEHA/actions/runs/51745173830)
+in a separate installation and data directory. The app contacted GitHub
+directly. No mock responses, version overrides or preloaded update files
+were used.
+
+1. On startup, the Thai UI offered 0.2.7 automatically. Settings showed
+   0.2.7rc1 as the current version and a 134.4 MB download.
+2. After confirmation in the app, KOEHA downloaded the 134,383,104-byte
+   installer, exited and launched setup. The installer reopened the app
+   in the original directory. The cached installer matched the published
+   SHA-256 and the new executable matched the portable ZIP.
+3. Settings showed 0.2.7. Both startup and manual checks reported no newer
+   stable release. No partial download remained.
+4. The history page retained the test session, caption and Thai translation.
+   Settings were byte-identical. A placeholder in the models directory and
+   an unrelated file in the installation directory were preserved. This
+   test did not modify the user's installed models or settings.
+
+**Release checks.** The [Windows build](https://github.com/soprice/KOEHA/actions/runs/51760873222)
+passed Ruff, 508 tests with one optional skip and the installer lifecycle
+check. All 509 tests passed locally with Torch. A separate v0.2.6 upgrade
+and uninstall preserved the test data. The source manifest, notices and
+23 archive hashes matched the existing third-party source bundle. All five
+draft assets were downloaded and compared with the local files before
+publication. The public asset digests matched. The installer is unsigned.
+
 ## Windows in-app updates · 0.2.7rc1 · 2026-12-25
 
 **Public GitHub endpoint.** An anonymous check against `soprice/KOEHA`
