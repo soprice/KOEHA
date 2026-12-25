@@ -1,5 +1,4 @@
 """Realtime vocal separation using UVR MDX-Net (Kim Vocal 2) via ONNX Runtime."""
-import json
 import os
 from pathlib import Path
 
@@ -65,48 +64,13 @@ def kim_vocal_2_path(root: Path) -> Path:
     return Path(root) / KIM_VOCAL_2_RELPATH
 
 
-def _kim_vocal_2_receipt(target: Path) -> Path:
-    return target.with_name(target.name + ".verified.json")
-
-
-def _has_verified_receipt(target: Path) -> bool:
-    if not target.is_file():
-        return False
-    try:
-        record = json.loads(_kim_vocal_2_receipt(target).read_text(encoding="utf-8"))
-        return (
-            isinstance(record, dict)
-            and record.get("sha256") == KIM_VOCAL_2_SHA256
-            and record.get("size") == target.stat().st_size
-        )
-    except (OSError, ValueError):
-        return False
-
-
-def _write_verified_receipt(target: Path) -> None:
-    try:
-        receipt = _kim_vocal_2_receipt(target)
-        partial = receipt.with_suffix(".tmp")
-        partial.write_text(
-            json.dumps({"sha256": KIM_VOCAL_2_SHA256, "size": target.stat().st_size}),
-            encoding="utf-8",
-        )
-        os.replace(partial, receipt)
-    except OSError:
-        pass
-
-
 def ensure_kim_vocal_2(root: Path, report=None, cancel=lambda: False) -> Path:
-    """Download and SHA256-verify Kim_Vocal_2.onnx if not already cached and verified locally."""
+    """Have the catalog verify cached bytes and download only a missing or damaged model."""
     target = kim_vocal_2_path(root)
-    if _has_verified_receipt(target):
-        return target
     if report is None:
         download(KIM_VOCAL_2_URL, target, KIM_VOCAL_2_SHA256, cancel=cancel, label="Kim Vocal 2")
     else:
         download(KIM_VOCAL_2_URL, target, KIM_VOCAL_2_SHA256, report, cancel, label="Kim Vocal 2")
-    if target.is_file():
-        _write_verified_receipt(target)
     return target
 
 
@@ -149,17 +113,19 @@ class VocalSeparator:
         return separate_pcm(pcm, self._run_chunk, rate=rate)
 
 
-def load_music_separator(root: Path, status=lambda _: None, cancel=lambda: False) -> VocalSeparator | None:
-    """Ensure Kim Vocal 2 is cached and load it; fall back to None if offline or unavailable."""
-    target = kim_vocal_2_path(root)
+def load_music_separator(
+    root: Path, status=lambda _: None, cancel=lambda: False, *, verified_path: Path | None = None
+) -> VocalSeparator | None:
+    """Reuse the model verified for this session when the ASR worker cannot run separation."""
     try:
-        if not target.is_file():
-            status("Downloading vocal separator (Kim Vocal 2)")
-        path = ensure_kim_vocal_2(root, cancel=cancel)
+        if verified_path is None:
+            if not kim_vocal_2_path(root).is_file():
+                status("Downloading vocal separator (Kim Vocal 2)")
+            verified_path = ensure_kim_vocal_2(root, cancel=cancel)
         if cancel():
             raise InterruptedError("Vocal separator loading cancelled")
         status("Loading vocal separator (Kim Vocal 2)")
-        separator = VocalSeparator(path)
+        separator = VocalSeparator(verified_path)
         separator.warmup()
         return separator
     except InterruptedError:

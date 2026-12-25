@@ -1,3 +1,5 @@
+import hashlib
+import os
 from types import SimpleNamespace
 
 import httpx
@@ -144,6 +146,11 @@ def test_load_music_separator_downloads_verified_model_and_falls_back_when_offli
         "Downloading vocal separator (Kim Vocal 2)",
         "Loading vocal separator (Kim Vocal 2)",
     ]
+
+    # Falling back from a worker to local separation reuses this session's verified file.
+    fallback = vocal.load_music_separator(tmp_path, verified_path=vocal.kim_vocal_2_path(tmp_path))
+    assert isinstance(fallback, vocal.VocalSeparator)
+    assert len(downloaded) == 1
 
     # Offline failure falls back cleanly to None instead of crashing the session.
     def offline_download(*args, **kwargs):
@@ -403,27 +410,35 @@ def test_cuda_vocal_onnx_graph_parser_reads_nodes_weights_and_last_use(tmp_path)
     assert last_use == {"input": 0, "h1": 1}
 
 
-def test_ensure_kim_vocal_2_uses_verified_receipt_and_rechecks_if_modified(tmp_path, monkeypatch):
-    calls = []
+def test_kim_vocal_cache_checks_bytes_even_when_size_and_timestamp_match(tmp_path, monkeypatch):
+    content = b"verified-onnx-data"
+    monkeypatch.setattr(vocal, "KIM_VOCAL_2_SHA256", hashlib.sha256(content).hexdigest())
+    requests = []
 
-    def fake_download(url, target, expected, *args, **kwargs):
-        calls.append(target)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"verified-onnx-data")
+    def respond(request):
+        requests.append(request.url)
+        return httpx.Response(200, content=content)
 
-    monkeypatch.setattr(vocal, "download", fake_download)
-    path = vocal.ensure_kim_vocal_2(tmp_path)
-    assert path == vocal.kim_vocal_2_path(tmp_path)
-    assert len(calls) == 1
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(httpx, "stream", client.stream)
+        path = vocal.ensure_kim_vocal_2(tmp_path)
+        assert path == vocal.kim_vocal_2_path(tmp_path)
+        assert vocal.ensure_kim_vocal_2(tmp_path) == path
+        assert len(requests) == 1
 
-    # Second start skips re-hashing because the verified receipt matches file size & SHA.
-    assert vocal.ensure_kim_vocal_2(tmp_path) == path
-    assert len(calls) == 1
+        original = path.stat()
+        path.write_bytes(b"X" + content[1:])
+        os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+        assert vocal.ensure_kim_vocal_2(tmp_path).read_bytes() == content
+        assert len(requests) == 2
 
-    # Changing file size invalidates the receipt and triggers verification again.
-    path.write_bytes(b"corrupted")
-    assert vocal.ensure_kim_vocal_2(tmp_path) == path
-    assert len(calls) == 2
+        path.write_bytes(b"truncated")
+        assert vocal.ensure_kim_vocal_2(tmp_path).read_bytes() == content
+        assert len(requests) == 3
+
+        with pytest.raises(InterruptedError):
+            vocal.ensure_kim_vocal_2(tmp_path, cancel=lambda: True)
+        assert len(requests) == 3
 
 
 def test_cuda_vocal_separator_preloaded_graph_and_channels_last_accuracy(tmp_path):

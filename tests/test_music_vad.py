@@ -201,6 +201,7 @@ def test_transcribe_passes_the_vad_profile(monkeypatch, tmp_path, profile):
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setenv("KOEHA_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("koeha.audio.capture.file_audio", lambda _: [AUDIBLE_FRAME])
+    monkeypatch.setattr("koeha.audio.vocal.load_music_separator", lambda *_, **__: None)
     monkeypatch.setattr("koeha.recognition.recognizer.Recognizer", Decoder)
     monkeypatch.setattr(vad, "VoiceDetector", detector)
     assert main() == 0

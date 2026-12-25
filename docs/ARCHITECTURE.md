@@ -119,6 +119,11 @@ locked distributions. Native repairs compare against the checksum-verified runti
 archive and replace only missing or changed files. Health reports block known-broken
 engines, and maintenance cannot overlap a live session or model setup.
 
+Music/Vocal verifies the cached Kim Vocal 2 file against its pinned SHA-256
+when the session starts. The local separator reuses the file verified for that
+session if the recognition worker cannot run separation. Legacy verification
+receipts are ignored. A valid cache requires no network request.
+
 The PyInstaller desktop bundle includes the UI dependencies, assets, external worker
 scripts, lock files and the standalone uv installer. Inference runtimes and models
 stay in the existing application data directory. External Python workers launch with

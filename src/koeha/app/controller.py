@@ -327,8 +327,10 @@ class Controller(QObject):
             if settings.vad_profile == MUSIC_VOCAL_VAD:
                 if getattr(decoder, "has_worker_vocal", False):
                     separator = WorkerVocalSeparator(decoder)
-                else:
-                    separator = load_music_separator(self.root, self.status.emit, self.stop_event.is_set)
+                elif model.runtime == "llama" or vocal_model is not None:
+                    separator = load_music_separator(
+                        self.root, self.status.emit, self.stop_event.is_set, verified_path=vocal_model
+                    )
                     if self.stop_event.is_set():
                         return
             self.pipeline = LivePipeline(settings, decoder, recognized, self.level.emit, realtime=file is None,
