@@ -123,10 +123,15 @@ def test_audio_input_switches_live_without_stopping(studio, monkeypatch):
 
 def test_unprepared_model_never_starts_capture(studio, monkeypatch):
     monkeypatch.setattr("koeha.app.controller.is_ready", lambda *_: False)
+    studio.on_caption(Caption(1, 0, 2, "Previous session", True))
     studio.toggle_live()
     assert studio.controller.thread is None
     assert not studio.active
     assert "Download" in studio.banner.text()
+    studio.set_layout("stage")
+    assert "Previous session" in studio.stage_view.toPlainText()
+    studio.on_running(True)
+    assert "Previous session" not in studio.stage_view.toPlainText()
 
 
 def test_models_are_sorted_and_only_download_after_a_click(app, tmp_path, monkeypatch):
@@ -172,6 +177,21 @@ def test_preview_updates_keep_the_draft_translation(studio):
     assert "สวัสดีครับ" in studio.translated.toPlainText()
     assert studio.lines[1].translation == "สวัสดีครับ"
     assert not studio.lines[1].translation_draft and studio.lines[1].translated_source == "こんにちは。"
+
+
+def test_only_recognizer_previews_confirm_stable_text(studio):
+    first = Caption(1, 0, 1, "good", False)
+    studio.on_caption(first)
+    studio.on_caption(replace(first, translation="ดี"))
+    assert studio.stability[1].stable == ""
+    studio.on_caption(replace(first, end=2, text="good morning"))
+    studio.on_caption(replace(first, translation="สวัสดี"))
+    assert studio.stability[1].stable == "good"
+    assert "สวัสดี" in studio.translated.toPlainText()
+    studio.on_caption(first)  # An obsolete recognizer result must not confirm the newer text either.
+    assert studio.stability[1].stable == "good"
+    studio.on_caption(replace(first, end=3, text="good morning!"))
+    assert studio.stability[1].stable == "good morning"
 
 
 def test_unreadable_settings_fall_back_to_defaults(app, tmp_path, monkeypatch):

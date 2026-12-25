@@ -2,7 +2,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from PySide6.QtCore import Qt
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 
 from koeha.audio.capture import Device
 from koeha.core.events import Caption
@@ -190,6 +190,49 @@ def test_focus_stage_layout_renders_prominent_latest_and_dimmed_history(studio):
     assert not studio.transcripts.isHidden()
     assert "いま話している" in studio.original.toPlainText()
     assert "กำลังพูดอยู่" in studio.translated.toPlainText()
+
+
+def test_live_updates_only_rebuild_changed_panels_in_the_selected_layout(studio):
+    studio.target.setCurrentIndex(studio.target.findData("th"))
+    first = Caption(1, 0, 2, "First", True)
+    studio.on_caption(first)
+    original = QSignalSpy(studio.original.textChanged)
+    translated = QSignalSpy(studio.translated.textChanged)
+    stage = QSignalSpy(studio.stage_view.textChanged)
+
+    studio.on_caption(replace(first, translation="หนึ่ง"))
+    assert original.count() == stage.count() == 0
+    assert translated.count() > 0
+
+    studio.set_layout("preview")
+    previous = translated.count()
+    studio.on_caption(Caption(2, 2, 4, "Second", True, "สอง"))
+    assert "Second" in studio.original.toPlainText()
+    assert translated.count() == previous and stage.count() == 0
+
+    studio.set_layout("stage")
+    assert "สอง" in studio.stage_view.toPlainText()
+    previous = original.count(), translated.count()
+    studio.on_caption(Caption(3, 4, 6, "Third", True, "สาม"))
+    assert "สาม" in studio.stage_view.toPlainText()
+    assert (original.count(), translated.count()) == previous
+    studio.set_layout("stack")
+    assert "Third" in studio.original.toPlainText()
+    assert "สาม" in studio.translated.toPlainText()
+
+
+def test_layout_switch_keeps_latest_line_visible_after_reflow(app, studio):
+    studio.resize(920, 650)
+    studio.set_layout("stack")
+    app.processEvents()
+    for i in range(10):
+        studio.on_caption(Caption(i, i, i + 1, "Long example sentence. " * 6, True, "คำแปล " * 15))
+    app.processEvents()
+    studio.set_layout("dual")
+    app.processEvents()
+    for view in (studio.original, studio.translated):
+        bar = view.verticalScrollBar()
+        assert bar.value() == bar.maximum() > 0
 
 
 def test_transcript_html_uses_obsidian_palette_and_draft_highlight(studio):

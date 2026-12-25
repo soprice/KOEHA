@@ -129,7 +129,7 @@ def merge_caption(previous, caption):
                     else previous.translated_source
                 ),
             )
-        return previous
+        return None  # Ignore obsolete recognition results, including for prefix stability.
     if not caption.translation and not caption.translation_error:
         if not caption.text:
             return replace(
@@ -150,6 +150,23 @@ def merge_caption(previous, caption):
         translation_draft=caption.translation_draft or not caption.final,
         translated_source=caption.translated_source or caption.text,
     )
+
+
+class _TranscriptView(QTextBrowser):
+    """Keep selection and scroll position when another panel receives an update."""
+
+    _last_html = None
+
+    def show_html(self, content):
+        if content == self._last_html:
+            return
+        self._last_html = content
+        self.setHtml(content)
+        self.scroll_to_latest()
+
+    def scroll_to_latest(self):
+        scrollbar = self.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
 
 
 class LivePage:
@@ -551,7 +568,7 @@ class LivePage:
         self.stage_meta.setWordWrap(False)
         stage_header.addWidget(self.stage_meta)
         stage_layout.addLayout(stage_header)
-        self.stage_view = QTextBrowser()
+        self.stage_view = _TranscriptView()
         self.stage_view.setOpenExternalLinks(False)
         self.stage_view.setMinimumHeight(180)
         self.stage_view.setAccessibleName(tr("Focus Stage"))
@@ -572,7 +589,7 @@ class LivePage:
         panel.setMinimumWidth(0)
         layout.setContentsMargins(16, 12, 16, 12)
         layout.addWidget(label(title, "panelTitle"))
-        text = QTextBrowser()
+        text = _TranscriptView()
         text.setOpenExternalLinks(False)
         text.setMinimumHeight(85)
         text.setAccessibleName(tr(title))
@@ -859,8 +876,6 @@ class LivePage:
                         action=lambda mid=builtin_model.id: self.show_model_download(mid),
                     )
                 return
-            self.lines.clear()
-            self.stability.clear()
             if by_app:
                 self.controller.start(application=application)
             else:
@@ -940,14 +955,24 @@ class LivePage:
                 Qt.Orientation.Horizontal if mode == "dual" else Qt.Orientation.Vertical
             )
             self.translated_panel.setVisible(mode != "preview")
-            QTimer.singleShot(0, lambda: self.transcripts.setSizes([10000, 10000]))  # equal halves
         self.layout_buttons[mode].setChecked(True)
         if any(c.text for c in self.lines.values()):
             self.render_transcript()
         else:
             self.render_empty_states()
+        QTimer.singleShot(0, self._finish_transcript_layout)
         if remember:
             self.remember(transcript_layout=mode)
+
+    def _finish_transcript_layout(self):
+        # Wrapping can change the scroll range even when the HTML is unchanged.
+        if not self.stage_panel.isHidden():
+            self.stage_view.scroll_to_latest()
+            return
+        self.transcripts.setSizes([10000, 10000])  # equal halves
+        self.original.scroll_to_latest()
+        if not self.translated_panel.isHidden():
+            self.translated.scroll_to_latest()
 
     def on_level(self, value):
         self.meter.setValue(min(100, round(value * 500)))
@@ -963,9 +988,11 @@ class LivePage:
             "STOPPING": ("Finishing", "Processing the last audio"),
         }
         title, hint = hints.get(self.phase, ("Working", ""))
-        self.original.setHtml(_obsidian_empty_html(title, hint))
+        placeholder = _obsidian_empty_html(title, hint)
+        self.original.show_html(placeholder)
+        self.stage_view.show_html(placeholder)
         translation_off = self.target.currentData() == "off"
-        self.translated.setHtml(
+        self.translated.show_html(
             _obsidian_empty_html(
                 "Translation is off" if translation_off else "Translation",
                 "Choose a target language in Configure"
@@ -973,8 +1000,6 @@ class LivePage:
                 else "Finalized translations appear here",
             )
         )
-        if hasattr(self, "stage_view"):
-            self.stage_view.setHtml(_obsidian_empty_html(title, hint))
 
     def _sync_live_controls(self):
         locked = self.active
@@ -1060,6 +1085,9 @@ class LivePage:
     def render_transcript(self):
         """Render the latest captions across Original, Translation, and Focus Stage views."""
         visible = self.visible_captions()
+        if not any(c.text for c in visible):
+            self.render_empty_states()
+            return
         translation_off = self.target.currentData() == "off"
 
         def block(c, translated=False):
@@ -1102,24 +1130,19 @@ class LivePage:
                 )
             return f"<div style='margin:0 0 12px 0;padding:2px 0;'>{meta}{body}</div>"
 
-        original_html = "".join(block(c) for c in visible)
-        translated_html = "".join(block(c, True) for c in visible)
-        if not original_html:
-            self.render_empty_states()
-            return
-
-        self.original.setHtml(original_html)
-        self.translated.setHtml(
-            translated_html
-            or _obsidian_empty_html(
-                "Translation is off" if translation_off else "Translating…",
-                "Choose a target language in Configure"
-                if translation_off
-                else "Finalized translations appear here",
-            )
-        )
-
-        if hasattr(self, "stage_view"):
+        if self.stage_panel.isHidden():
+            self.original.show_html("".join(block(c) for c in visible))
+            if not self.translated_panel.isHidden():
+                self.translated.show_html(
+                    "".join(block(c, True) for c in visible)
+                    or _obsidian_empty_html(
+                        "Translation is off" if translation_off else "Translating…",
+                        "Choose a target language in Configure"
+                        if translation_off
+                        else "Finalized translations appear here",
+                    )
+                )
+        else:
             stage_lines = [c for c in visible if c.text][-5:]
             stage_parts = []
             for earlier in stage_lines[:-1]:
@@ -1175,19 +1198,19 @@ class LivePage:
                     f"{ts}{live_tag}</div>"
                     f"{primary_block}</td></tr></table>"
                 )
-            self.stage_view.setHtml("".join(stage_parts))
-
-        for text in (self.original, self.translated, *([self.stage_view] if hasattr(self, "stage_view") else [])):
-            text.verticalScrollBar().setValue(text.verticalScrollBar().maximum())
+            self.stage_view.show_html("".join(stage_parts))
 
     def on_caption(self, incoming):
         caption = merge_caption(self.lines.get(incoming.id), incoming)
         if caption is None:
             return
         self.lines[caption.id] = caption
-        if not caption.final:
+        # A translation echoes the source. Only independent recognition previews confirm a prefix.
+        is_translation = incoming.translated_source or incoming.translation or incoming.translation_error
+        if not incoming.final and not is_translation:
             self.stability.setdefault(caption.id, StableText()).update(caption.text)
-        for old in sorted(self.lines)[:-200]:
+        if len(self.lines) > 200:
+            old = min(self.lines)
             self.lines.pop(old, None)
             self.stability.pop(old, None)
         self.render_transcript()
