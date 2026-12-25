@@ -58,6 +58,16 @@ build 20348 or later. Settings remember the executable path, and a new session
 uses the PID selected in Live. The capture layer verifies the process image and
 resamples application audio to the same 16 kHz mono PCM used by the pipeline.
 
+Switching live inputs drains the old resampler and partial PCM frame before the
+pipeline finalizes the current window and resets the voice detector. The sample
+clock and caption IDs continue across inputs. A failed switch leaves the session
+available for another selection, including when the switch was requested while
+the recognizer was loading. A failure on the original input still ends startup.
+
+The segmenter measures voiced samples at 16 kHz. Speech needs 3,200 samples
+(200 ms) to finalize and Music/Vocal needs 7,200 (450 ms). A preview must meet
+the active profile's minimum so a short sound cannot leave a draft on screen.
+
 Accepted final requests translate one at a time in submission order. The queue
 holds up to 64 unfinished final requests. On Stop, requests have up to 30 seconds
 to drain. Unfinished results receive a cancellation in order, and late replies

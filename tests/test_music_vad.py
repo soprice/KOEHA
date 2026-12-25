@@ -113,12 +113,13 @@ def test_music_vocal_breath_split_ignores_short_350ms_dip(monkeypatch):
 def test_music_vocal_discards_short_intro_blips_under_450ms(monkeypatch):
     # 10 VAD windows (~0.32 s) confirmed singing followed by silence: below 0.45 s minimum.
     stub_silero(monkeypatch, [0.35] * 10 + [0.01] * 100)
-    settings = Settings(vad_profile=MUSIC_VOCAL_VAD, pause_seconds=0.5)
+    settings = Settings(vad_profile=MUSIC_VOCAL_VAD, pause_seconds=0.5, preview_seconds=0.4)
     detector = vad.VoiceDetector("silero.onnx", profile=settings.vad_profile)
     segmenter = Segmenter(settings, detector)
     frames = [AUDIBLE_FRAME] * 16 + [bytes(640)] * 40
-    finals = [w for frame in frames for w in segmenter.push(frame) if w.final] + segmenter.flush()
-    assert finals == []
+    # A discarded blip has no final caption to clear an earlier preview.
+    assert not [w for frame in frames for w in segmenter.push(frame)]
+    assert not segmenter.flush()
 
 
 def test_music_vocal_short_transient_does_not_emit_caption(monkeypatch):

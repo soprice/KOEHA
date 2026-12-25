@@ -57,6 +57,20 @@ class _SourceStop:
         return self._switched.is_set() or self._session_stop.is_set()
 
 
+def _capture_chunks(current: AudioInput, stop: _SourceStop):
+    """Let frames() drain the old input even when the device reports an error on close."""
+    if stop.is_set():
+        return
+    try:
+        if current.source == "application":
+            yield from capture_application(current.application, stop)
+        else:
+            yield from capture(current.source, current.device, stop, current.device_name)
+    except (OSError, RuntimeError):
+        if not stop.is_set():
+            raise
+
+
 class Controller(QObject):
     caption = Signal(object)
     level = Signal(float)
@@ -242,7 +256,8 @@ class Controller(QObject):
                 if file is not None
                 else self._make_audio_input(settings.source, settings.device, settings.device_name, application)
             )
-            self._audio_revision += 1
+            # Revision zero is the original input, even if the user switches during model loading.
+            self._audio_revision = 0
             self._audio_failed = False
             self._source_stop = None
         self.running.emit(True)
@@ -341,6 +356,7 @@ class Controller(QObject):
             self.pipeline.stop = self.stop_event
             if file:
                 audio = frames(file_audio(file))
+                self.status.emit("Transcribing file")
             else:
                 with self._audio_lock:
                     if self._audio_input is None:
@@ -348,7 +364,6 @@ class Controller(QObject):
                             settings.source, settings.device, settings.device_name, application
                         )
                 audio = self._live_audio_frames()
-            self.status.emit("Transcribing file" if file else "Listening")
             self.pipeline.run(audio)
         except InterruptedError:
             pass
@@ -380,30 +395,24 @@ class Controller(QObject):
             self.finished.emit()
 
     def _live_audio_frames(self):
-        switched = False
         while not self.stop_event.is_set():
             with self._audio_lock:
                 current = self._audio_input
                 revision = self._audio_revision
+                switched = revision != 0
                 if current is None:
                     return
                 source_stop = _SourceStop(self.stop_event)
                 self._source_stop = source_stop
                 self._audio_failed = False
-            stream = None
-            frame_iter = None
+            stream = _capture_chunks(current, source_stop)
             failed_error = None
             try:
-                if current.source == "application":
-                    stream = capture_application(current.application, source_stop)
-                else:
-                    stream = capture(current.source, current.device, source_stop, current.device_name)
-                if switched:
-                    self.status.emit("Listening")
-                frame_iter = frames(stream)
-                for frame in frame_iter:
-                    if source_stop.is_set():
-                        break
+                self.status.emit("Listening")
+                # Capture stops taking new input on switch. Drain its resampler and final partial frame.
+                for frame in frames(stream):
+                    if self.stop_event.is_set():
+                        return
                     yield frame
             except Exception as error:
                 if self.stop_event.is_set():
@@ -413,10 +422,7 @@ class Controller(QObject):
                 with self._audio_lock:
                     if self._source_stop is source_stop:
                         self._source_stop = None
-                for resource in (frame_iter, stream):
-                    close = getattr(resource, "close", None)
-                    if close:
-                        close()
+                stream.close()
             if self.stop_event.is_set():
                 return
             with self._audio_lock:
@@ -424,7 +430,6 @@ class Controller(QObject):
                 if failed_error is not None and not pending_switch and switched:
                     self._audio_failed = True
             if pending_switch:
-                switched = True
                 yield None
                 continue
             if failed_error is not None:
@@ -435,9 +440,6 @@ class Controller(QObject):
                 with self._audio_lock:
                     while not self.stop_event.is_set() and self._audio_revision == revision:
                         self._audio_changed.wait(0.1)
-                if self.stop_event.is_set():
-                    return
-                switched = True
                 continue
             return
 

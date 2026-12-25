@@ -386,7 +386,7 @@ def test_controller_switches_audio_sources_live_without_reloading_model(app, tmp
     stage2_ready = threading.Event()
     stage3_ready = threading.Event()
     edge = Application(1234, r"C:\Edge\msedge.exe", "Microsoft Edge")
-    tone_a = np.full(320, 2100, dtype="<i2").tobytes() * 25  # 0.5s
+    tone_a = np.full(3456, 2100, dtype="<i2").tobytes()  # 216 ms, including a partial frame
     tone_b = np.full(320, 3200, dtype="<i2").tobytes() * 25  # 0.5s
     tone_c = np.full(320, 4300, dtype="<i2").tobytes() * 25  # 0.5s
 
@@ -398,7 +398,7 @@ def test_controller_switches_audio_sources_live_without_reloading_model(app, tmp
 
         def decode(self, pcm):
             val = int(np.frombuffer(pcm, dtype="<i2")[0])
-            decoded.append(val)
+            decoded.append(pcm)
             return f"decoded-{val}"
 
         def close(self):
@@ -415,6 +415,8 @@ def test_controller_switches_audio_sources_live_without_reloading_model(app, tmp
                 stage2_ready.set()
             while not stop.is_set():
                 threading.Event().wait(0.01)
+            if source == "system":
+                raise RuntimeError("The audio device stopped delivering input")
         finally:
             capture_events.append(("close", source, device, device_name))
 
@@ -461,7 +463,7 @@ def test_controller_switches_audio_sources_live_without_reloading_model(app, tmp
         ("open", "application", edge.pid, edge.name),
         ("close", "application", edge.pid, edge.name),
     ]
-    assert decoded == [2100, 3200, 4300]
+    assert decoded == [tone_a, tone_b, tone_c]
 
 
 def test_controller_audio_switch_during_loading_opens_latest_source(app, tmp_path, monkeypatch):
@@ -504,13 +506,15 @@ def test_controller_audio_switch_during_loading_opens_latest_source(app, tmp_pat
     assert opened == [("microphone", 2, "Headset Mic")]
 
 
-def test_controller_recovers_after_failed_live_audio_switch(app, tmp_path, monkeypatch):
+@pytest.mark.parametrize("when", ["startup", "loading", "listening"])
+def test_controller_recovers_only_after_failed_audio_switch(app, tmp_path, monkeypatch, when):
     from PySide6.QtTest import QTest
 
     from koeha.audio.applications import Application
 
     closed_app = Application(9999, r"C:\Closed\app.exe", "Closed App")
     first_ready = threading.Event()
+    release = threading.Event()
     error_emitted = threading.Event()
     recovered_ready = threading.Event()
     errors = []
@@ -519,7 +523,9 @@ def test_controller_recovers_after_failed_live_audio_switch(app, tmp_path, monke
         device = "cuda"
 
         def __init__(self, *args, **kwargs):
-            pass
+            if when == "loading":
+                first_ready.set()
+                assert release.wait(3)
 
         def decode(self, _):
             return ""
@@ -556,20 +562,30 @@ def test_controller_recovers_after_failed_live_audio_switch(app, tmp_path, monke
         error_emitted.set()
 
     controller.error.connect(on_error)
-    controller.start()
+    if when == "startup":
+        controller.settings.source = "application"
+        controller.start(application=closed_app)
+    else:
+        controller.start()
     try:
-        assert first_ready.wait(3)
-        assert controller.switch_audio_input("application", application=closed_app)
+        if when != "startup":
+            assert first_ready.wait(3)
+            assert controller.switch_audio_input("application", application=closed_app)
+            release.set()
         for _ in range(300):
             if error_emitted.is_set():
                 break
             QTest.qWait(10)
         assert error_emitted.is_set()
-        # Session stays alive so the user can pick a working source without reloading models.
-        assert controller.thread.is_alive()
-        assert controller.switch_audio_input("microphone", 3, "USB Mic")
-        assert recovered_ready.wait(3)
+        if when == "startup":
+            controller.thread.join(3)
+            assert not controller.thread.is_alive()
+        else:
+            # A failed switch lets the user pick a working source without reloading models.
+            assert controller.switch_audio_input("microphone", 3, "USB Mic")
+            assert recovered_ready.wait(3)
     finally:
+        release.set()
         controller.stop()
         controller.thread.join(5)
 

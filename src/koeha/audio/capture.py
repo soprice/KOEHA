@@ -71,6 +71,12 @@ def _resample_pcm(resampler, pcm, rate, channels):
         yield bytes(converted.planes[0])[:converted.samples * 2]
 
 
+def _flush_resampler(resampler):
+    for converted in resampler.resample(None):
+        if converted.samples:
+            yield bytes(converted.planes[0])[:converted.samples * 2]
+
+
 def capture_application(application, stop):
     if not application_audio_supported():
         raise RuntimeError("Application audio requires Windows build 20348 or later.")
@@ -82,12 +88,13 @@ def capture_application(application, stop):
     stream = packets(application, stop)
     try:
         for pcm in stream:
+            if stop.is_set():
+                break
             if pcm is None:
                 samples = idle.due(clock())
                 if samples:
                     if with_audio:
-                        for converted in resampler.resample(None):
-                            yield bytes(converted.planes[0])[:converted.samples * 2]
+                        yield from _flush_resampler(resampler)
                         resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
                         with_audio = False
                     yield from _silence_slices(samples, stop)
@@ -99,6 +106,8 @@ def capture_application(application, stop):
             idle.mark(arrived)
             with_audio = True
             yield from _resample_pcm(resampler, pcm, APPLICATION_RATE, APPLICATION_CHANNELS)
+        if with_audio:
+            yield from _flush_resampler(resampler)
     finally:
         stream.close()
 
@@ -162,16 +171,15 @@ def capture(source: str, device: int | None, stop, device_name: str = "", *, clo
                 except Empty:
                     if errors:
                         raise errors[0]
-                    if not stream.is_active():
-                        raise RuntimeError("The audio device stopped delivering input")
-                    if stop.is_set():
+                    active = stream.is_active()
+                    if stop.is_set():  # A requested switch also makes the old stream inactive.
                         break
+                    if not active:
+                        raise RuntimeError("The audio device stopped delivering input")
                     samples = idle.due(now())
                     if samples:
                         if has_audio:
-                            for converted in resampler.resample(None):
-                                if converted.samples:
-                                    yield bytes(converted.planes[0])[:converted.samples * 2]
+                            yield from _flush_resampler(resampler)
                             resampler = av.AudioResampler(format="s16", layout="mono", rate=RATE)
                             has_audio = False
                         yield from _silence_slices(samples, stop)
@@ -184,6 +192,8 @@ def capture(source: str, device: int | None, stop, device_name: str = "", *, clo
                     continue
                 has_audio = True
                 yield from _resample_pcm(resampler, pcm, rate, channels)
+            if has_audio:
+                yield from _flush_resampler(resampler)
         finally:
             stream.close()
 
@@ -220,8 +230,7 @@ def file_audio(path: Path):
         for frame in container.decode(audio=0):
             for converted in resampler.resample(frame):
                 yield bytes(converted.planes[0])[:converted.samples * 2]
-        for converted in resampler.resample(None):
-            yield bytes(converted.planes[0])[:converted.samples * 2]
+        yield from _flush_resampler(resampler)
 
 
 def frames(chunks):
