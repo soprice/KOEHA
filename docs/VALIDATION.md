@@ -1,5 +1,35 @@
 # Validation
 
+## Windows in-app updates · 0.2.7rc1 · 2026-12-25
+
+**Public GitHub endpoint.** An anonymous check against `soprice/KOEHA`
+returned v0.2.6. With a simulated installed version of 0.2.5, the client
+downloaded the real 134,183,936-byte `KOEHA-Setup.exe` through GitHub's
+redirect and matched its SHA-256 asset digest. With 0.2.7rc1 as the installed
+version, the client offered no downgrade.
+
+**Windows installer.** The published v0.2.6 installer created a disposable
+installation in a path containing Thai text, spaces and an ampersand. With
+its executable running, the new installer waited for the process to exit.
+The executable remained unchanged during a three-second observation and
+matched the new desktop build after the old process ended. The lifecycle
+check also rejected an update to an empty target and passed installation,
+upgrade, uninstall and data preservation.
+
+**Simulated release.** The desktop test harness supplied a future v0.2.7
+response, the local RC installer bytes, a temporary target and confirmation.
+The real Qt timer, downloader, installer and restart ran. The installed
+executable matched the build, and the disposable profile retained settings,
+session history, a model placeholder and an unrelated file. Native Qt
+rendering was checked in Thai at 920 × 650 and English at 1220 × 840.
+No new public release was published or installed from GitHub in this test.
+
+**Automated checks.** Ruff, the wheel and the Windows build passed. The
+locked development environment passed 508 tests and skipped the optional
+Torch test. All 509 passed with the installed Torch packages. The update
+tests use mock HTTP responses for network failures, cancellation, invalid
+release metadata, redirect restrictions and corrupt or replaced downloads.
+
 ## Live input, FloaSub and GPU inference · 2026-12-25
 
 Windows 11 Pro x64 build 26300, Core i7-14700F, 32 GiB RAM, Python 3.12.16,

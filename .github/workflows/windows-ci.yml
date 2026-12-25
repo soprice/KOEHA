@@ -1,6 +1,8 @@
 name: Windows CI
 
 on:
+  push:
+    branches: [fix/live-audio-floasub-vocal]
   pull_request:
     branches: [main]
 
@@ -26,7 +28,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
           uv run --no-sync python -m ruff check .
           if ($LASTEXITCODE -ne 0) { throw 'Ruff failed' }
-      - name: Build and verify the pull request installer
+      - name: Build and verify the Windows installer
         shell: pwsh
         run: |
           uv run --no-sync python scripts/build_desktop.py
@@ -38,10 +40,10 @@ jobs:
             $hash = Get-FileHash -LiteralPath (Join-Path dist $_) -Algorithm SHA256
             "$($hash.Hash.ToLowerInvariant())  $_"
           } | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
-      - name: Upload pull request Windows build
+      - name: Upload verified Windows build
         uses: actions/upload-artifact@v4
         with:
-          name: koeha-pr-${{ github.event.pull_request.number }}-windows-x64
+          name: koeha-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.sha }}-windows-x64
           path: |
             dist/KOEHA-Setup.exe
             dist/KOEHA-Windows-x64.zip
