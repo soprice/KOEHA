@@ -58,11 +58,12 @@ build 20348 or later. Settings remember the executable path, and a new session
 uses the PID selected in Live. The capture layer verifies the process image and
 resamples application audio to the same 16 kHz mono PCM used by the pipeline.
 
-Switching live inputs drains the old resampler and partial PCM frame before the
-pipeline finalizes the current window and resets the voice detector. The sample
-clock and caption IDs continue across inputs. A failed switch leaves the session
-available for another selection, including when the switch was requested while
-the recognizer was loading. A failure on the original input still ends startup.
+Switching live inputs stops new callbacks, drains queued audio, then flushes the
+resampler and partial PCM frame before the pipeline finalizes the current window
+and resets the voice detector. The sample clock and caption IDs continue across
+inputs. A failed switch leaves the session available for another selection, even
+if the recognizer was still loading or the selected process exited after capture
+opened. A failure on the original input still ends startup.
 
 The segmenter measures voiced samples at 16 kHz. Speech needs 3,200 samples
 (200 ms) to finalize and Music/Vocal needs 7,200 (450 ms). A preview must meet
@@ -107,11 +108,13 @@ earlier source lines when submitted. The final user message is the subtitle to
 translate. Whisper uses scene context as a recognition hint at session start.
 Qwen3 ASR receives audio and the selected recognition language.
 
-Model setup installs a matched CUDA Torch/torchaudio pair and the bundled inference
-dependency lock, then checks imports. NeMo uses Transformers 4.57.6 in its own
-environment; the other Python models use Transformers 5.19.0. Qwen uses a pinned
-Vulkan runtime and requires a working Vulkan driver. Models are prepared explicitly
-from the Models page; setup downloads can be several gigabytes.
+The managed Transformers runtime installs a matched CUDA Torch/torchaudio pair
+and the bundled dependency lock, then checks imports. Cohere GGUF needs CrispASR
+in a separate interpreter selected by `KOEHA_COHERE_PYTHON` or the development
+`.venv-cohere` environment, unless it is already installed in the managed runtime.
+Qwen3 ASR uses a pinned Vulkan runtime and requires a working Vulkan driver.
+Models are prepared explicitly from the Models page. Setup downloads can be
+several gigabytes.
 
 The model registry is sorted by display name for both the manager and Live selector.
 Opening the application, changing the selected model and starting recognition never
@@ -135,7 +138,9 @@ session if the recognition worker cannot run separation. Legacy verification
 receipts are ignored. A valid cache requires no network request.
 
 The PyInstaller desktop bundle includes the UI dependencies, assets, external worker
-scripts, lock files and the standalone uv installer. Inference runtimes and models
+scripts, lock files and the standalone uv installer. The external worker imports
+`vocal_cuda.py` and `vocal_dsp.py` from files beside the bundled recognition package
+because it runs outside PyInstaller. Inference runtimes and models
 stay in the existing application data directory. External Python workers launch with
 the bundle's DLL search modifications removed to avoid mixing framework libraries.
 
