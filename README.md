@@ -96,6 +96,12 @@ straight to its download card. Wait for **Ready** before starting. Recognition m
 listed alphabetically in **Models** and filtered to ready installed models in the Live
 selector.
 
+**Cohere Transcribe 2 and Nano** require a Python environment with CrispASR for
+GGUF inference. The standard Transformers installation omits CrispASR. Set
+`KOEHA_COHERE_PYTHON` to the Python executable in that environment before opening
+KOEHA. Source checkouts also recognize a local `.venv-cohere` environment.
+The CUDA run in [Validation](docs/VALIDATION.md) used CrispASR `0.8.57+cuda`.
+
 ### Start a session
 
 1. In **Live**, click **Configure** (or any chip on the **Pipeline Ribbon**) to choose a capture source and spoken language (22 languages + Auto detect). With **Application audio**,

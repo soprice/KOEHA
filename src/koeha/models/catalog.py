@@ -363,6 +363,13 @@ def cohere_worker_python() -> Path | None:
     return repo_venv if repo_venv.is_file() else None
 
 
+def _managed_crispasr_installed(root):
+    # The standard Transformers lock does not include the native GGUF backend.
+    # Check its files without importing inference packages into the desktop.
+    package = root / "runtimes/transformers/Lib/site-packages/crispasr"
+    return (package / "__init__.py").is_file() and (package / "crispasr.dll").is_file()
+
+
 def is_ready(root, model):
     folder = root / "models" / model.id
     receipt = folder / "ready.json"
@@ -380,8 +387,11 @@ def is_ready(root, model):
         record = json.loads(receipt.read_text(encoding="utf-8"))
         if record["revision"] != model.revision or not all((folder / f).is_file() for f in record["files"]):
             return False
-        if model.id.startswith("cohere-transcribe-2") and cohere_worker_python() is not None:
-            return (root / "vad/silero.onnx").is_file()
+        if model.id.startswith("cohere-transcribe-2"):
+            if cohere_worker_python() is not None:
+                return (root / "vad/silero.onnx").is_file()
+            if any(name.endswith(".gguf") for name in record["files"]) and not _managed_crispasr_installed(root):
+                return False
         runtime = root / "runtimes/llama/llama-server.exe" if model.runtime == "llama" else worker_python(root, model.runtime)
         if model.runtime != "llama":
             installed = json.loads((runtime.parent.parent / "installed.json").read_text(encoding="utf-8"))
@@ -507,6 +517,10 @@ def _model_files(model, entries):
 
 def prepare(root, model, progress=lambda _: None, cancel=lambda: False):
     """Four steps: voice detector (or engine check), runtime and weights, then finishing."""
+    if (model.id.startswith("cohere-transcribe-2") and cohere_worker_python() is None
+            and not _managed_crispasr_installed(root)):
+        raise RuntimeError("Cohere GGUF requires CrispASR. Set KOEHA_COHERE_PYTHON to a Python executable "
+                           "with CrispASR installed and restart KOEHA.")
     if is_translation_model(model):
         variant = llama_cuda_variant()
         engine_id = "llama-cuda" if variant is not None else "llama"
