@@ -73,8 +73,8 @@ class OverlayPage:
             if hasattr(self, "drafts"):
                 with QSignalBlocker(self.drafts):
                     self.drafts.setChecked(self.controller.settings.draft_translation)
-        latest = self.lines[max(self.lines)] if self.lines and self.active and self.phase != "STOPPING" else None
-        self.overlay_playback.configure(latest=latest, **self.overlay_playback_config())
+        visible = self.visible_captions() if self.active and self.phase != "STOPPING" else []
+        self.overlay_playback.configure(latest=visible[-1] if visible else None, **self.overlay_playback_config())
         self.overlay_save_timer.start()
 
     def overlay_playback_config(self):

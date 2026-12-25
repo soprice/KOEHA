@@ -115,6 +115,8 @@ def merge_caption(previous, caption):
     if previous.final and not caption.final:
         return None
     if not caption.final and previous.end > caption.end:
+        if not previous.text:
+            return None  # A late draft must not restore a preview that ASR cleared.
         if caption.translation or caption.translation_error:
             return replace(
                 previous,
@@ -1048,13 +1050,16 @@ class LivePage:
         self.state_time.setVisible(timed)
         self.statusBar().showMessage(message)
 
+    def visible_captions(self):
+        return [
+            caption
+            for caption in sorted(self.lines.values(), key=lambda c: c.id)
+            if caption.text or caption.translation or caption.translation_error
+        ][-10:]
+
     def render_transcript(self):
         """Render the latest captions across Original, Translation, and Focus Stage views."""
-        visible = [
-            self.lines[key]
-            for key in sorted(self.lines)
-            if self.lines[key].text or self.lines[key].translation or self.lines[key].translation_error
-        ][-10:]
+        visible = self.visible_captions()
         translation_off = self.target.currentData() == "off"
 
         def block(c, translated=False):
@@ -1186,15 +1191,9 @@ class LivePage:
             self.lines.pop(old, None)
             self.stability.pop(old, None)
         self.render_transcript()
-        visible = [
-            self.lines[key]
-            for key in sorted(self.lines)
-            if self.lines[key].text or self.lines[key].translation or self.lines[key].translation_error
-        ][-10:]
         if self.active and self.phase != "STOPPING":
             if caption.text or caption.translation or caption.translation_error:
-                last = visible[-1] if visible else caption
                 stable = self.stability[caption.id].stable if caption.id in self.stability else ""
-                self.overlay_playback.receive(caption, last, stable=stable)
-            elif caption.final:
-                self.overlay_playback.discard(caption.id)
+                self.overlay_playback.receive(caption, stable=stable)
+            else:
+                self.overlay_playback.discard(caption.id, final=caption.final)

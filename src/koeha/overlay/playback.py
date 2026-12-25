@@ -83,7 +83,7 @@ class OverlayPlayback(QObject):
         self.idle_timer.stop()
         self.pending = {}
         self.current = None
-        self.last_id = -1
+        self.last_id = -1  # Highest final ID shown or discarded, excluding replaceable previews.
         self.next_display_at = 0.0
         self.live_caption = None
         self.live_stable = ""
@@ -151,10 +151,13 @@ class OverlayPlayback(QObject):
                 self.live_stable = ""
                 if latest is not None:
                     self.current = latest
-                    self.last_id = latest.id
+                    if latest.final:
+                        self.last_id = max(self.last_id, latest.id)
                     self.next_display_at = 0.0
                     self._emit_view()
             else:
+                if self.current and not self.current.final:
+                    self.current = None
                 if self.flow == OVERLAY_FLOW_COMMITTED:
                     self.live_caption = None
                     self.live_stable = ""
@@ -162,7 +165,7 @@ class OverlayPlayback(QObject):
                     if latest.id > self.last_id:
                         self.live_caption = latest
                 elif latest is not None and latest.final and self.current is None and not self.pending:
-                    self.last_id = latest.id
+                    self.last_id = max(self.last_id, latest.id)
                     self.current = latest
                 self._emit_view()
         else:
@@ -265,11 +268,12 @@ class OverlayPlayback(QObject):
         self.idle_hidden = True
         self._deliver(OverlayView(idle_hidden=True))
 
-    def discard(self, caption_id):
-        """Drop an utterance that finalized empty so stale previews do not linger on screen."""
+    def discard(self, caption_id, *, final=True):
+        """Clear an empty preview, retiring its ID only when recognition has finished."""
         changed = False
-        self.last_id = max(self.last_id, caption_id)
-        if caption_id in self.pending:
+        if final:
+            self.last_id = max(self.last_id, caption_id)
+        if final and caption_id in self.pending:
             del self.pending[caption_id]
             changed = True
         if self.live_caption is not None and self.live_caption.id == caption_id:
@@ -327,7 +331,7 @@ class OverlayPlayback(QObject):
             self.pending.pop(target.id, None)
             self.queued_preview = None
             self.current = target
-            self.last_id = target.id
+            self.last_id = max(self.last_id, target.id)
             self.current_finalized_at = now
             self.next_display_at = (
                 now + self.min_display_seconds if self._is_translation_ready(target) else now
@@ -336,7 +340,7 @@ class OverlayPlayback(QObject):
             return
 
         # Live preview (final=False) in live_single mode.
-        if self.current is not None and target.id < self.current.id:
+        if target.id <= self.last_id or (self.current is not None and target.id < self.current.id):
             return
         if self.current is not None and target.id > self.current.id and self.current.final:
             hold_until = self.next_display_at
@@ -353,7 +357,6 @@ class OverlayPlayback(QObject):
 
         self.queued_preview = None
         self.current = target
-        self.last_id = max(self.last_id, target.id)
         self._emit_view()
 
     def _receive_queued(self, caption, *, stable=""):
@@ -366,7 +369,8 @@ class OverlayPlayback(QObject):
                     self._emit_view()
             return
 
-        if caption.id <= self.last_id:
+        # An empty final can advance last_id while earlier captions still await translation.
+        if caption.id <= self.last_id and caption.id not in self.pending:
             if self.current and caption.id == self.current.id:
                 updated = self._merge_final(self.current, caption)
                 if updated != self.current:
@@ -471,7 +475,6 @@ class OverlayPlayback(QObject):
                 preview = self.queued_preview
                 self.queued_preview = None
                 self.current = preview
-                self.last_id = max(self.last_id, preview.id)
                 self._emit_view()
             self.timer.stop()
             return

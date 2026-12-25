@@ -268,3 +268,61 @@ def test_smart_dual_discard_clears_false_positive_preview_without_dropping_commi
     # Stale draft for discarded utterance 2 must not reappear.
     pb.receive(Caption(2, 4, 5.8, "draft noise", False, "draft translation", translation_draft=True, translated_source="draft noise"))
     assert views[-1].live_original == ""
+
+
+@pytest.mark.parametrize("flow", ["smart_dual", "committed"])
+@pytest.mark.parametrize("delay", [0.0, 2.0])
+def test_discard_keeps_earlier_pending_translation(app, flow, delay, monkeypatch):
+    now = 0.0
+    monkeypatch.setattr(playback, "time", SimpleNamespace(monotonic=lambda: now))
+    views = []
+    pb = playback.OverlayPlayback(views.append, flow=flow, delay=delay, translation_enabled=True, wait_seconds=3)
+    first = Caption(1, 0, 1, "first", True)
+    pb.receive(first)
+    pb.receive(Caption(2, 1, 2, "noise", False))
+    pb.discard(2)
+    now = 0.5
+    pb.receive(replace(first, translation="translated first"))
+    if delay:
+        assert pb.current is None
+        now = delay
+        pb._advance()
+    assert pb.current is not None
+    assert (views[-1].original, views[-1].translation) == ("first", "translated first")
+    assert not views[-1].translation_pending
+
+
+@pytest.mark.parametrize("flow", ["smart_dual", "live_single"])
+def test_blank_preview_clears_overlay_and_allows_same_utterance_to_resume(studio, flow):
+    studio.update_overlay_style({"overlay_timing": flow})
+    studio.on_running(True)
+    preview = Caption(1, 0, 1, "noise", False)
+    studio.on_caption(preview)
+    studio.on_caption(replace(preview, end=2, text=""))
+    pb = studio.overlay_playback
+    assert pb.current is None and pb.live_caption is None
+    studio.on_caption(replace(preview, translation="late draft", translation_draft=True))
+    assert not studio.lines[1].translation
+    assert pb.current is None and pb.live_caption is None
+    studio.on_caption(replace(preview, end=3, text="speech"))
+    assert (pb.live_caption or pb.current).text == "speech"
+
+
+@pytest.mark.parametrize("flow", ["smart_dual", "committed"])
+def test_cleared_live_single_preview_can_finalize_after_flow_change(studio, flow):
+    studio.update_overlay_style({"overlay_timing": "live_single"})
+    studio.on_running(True)
+    studio.on_caption(Caption(1, 0, 1, "noise", False))
+    studio.on_caption(Caption(1, 0, 2, "", False))
+    studio.update_overlay_style({"overlay_timing": flow})
+    studio.on_caption(Caption(1, 0, 3, "speech", True))
+    assert studio.overlay.canvas.original == "speech"
+
+
+def test_switching_overlay_flow_skips_empty_final(studio):
+    studio.update_overlay_style({"overlay_timing": "committed"})
+    studio.on_running(True)
+    studio.on_caption(Caption(1, 0, 1, "first", True))
+    studio.on_caption(Caption(2, 1, 2, "", True))
+    studio.update_overlay_style({"overlay_timing": "live_single"})
+    assert studio.overlay.canvas.original == "first"
