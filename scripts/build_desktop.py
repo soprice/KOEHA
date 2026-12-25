@@ -5,10 +5,35 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from importlib.metadata import distribution, version
 from pathlib import Path
 
 import PySide6.QtCore
+
+
+def desktop_version_file(root: Path) -> Path:
+    """Give KOEHA.exe a Windows version resource matching the app and installer."""
+    from PyInstaller.utils.win32 import versioninfo as vi
+
+    product_version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    file_version = product_version.partition("rc")[0] + ".0"
+    parts = tuple(map(int, file_version.split(".")))
+    strings = [
+        vi.StringStruct("FileDescription", "KOEHA Live Speech & Translation Studio"),
+        vi.StringStruct("FileVersion", file_version),
+        vi.StringStruct("OriginalFilename", "KOEHA.exe"),
+        vi.StringStruct("ProductName", "KOEHA"),
+        vi.StringStruct("ProductVersion", product_version),
+    ]
+    info = vi.VSVersionInfo(vi.FixedFileInfo(filevers=parts, prodvers=parts), [
+        vi.StringFileInfo([vi.StringTable("040904B0", strings)]),
+        vi.VarFileInfo([vi.VarStruct("Translation", [0x0409, 1200])]),
+    ])
+    path = root / "build/KOEHA-version.txt"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(str(info), encoding="utf-8")
+    return path
 
 
 def bundle_notices(root: Path, output: Path) -> None:
@@ -125,6 +150,7 @@ def main():
         raise SystemExit("uv is required to build the bundled runtime installer")
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
                "--name", "KOEHA", "--icon", str(root / "src/koeha/ui/assets/koeha.ico"),
+               "--version-file", str(desktop_version_file(root)),
                "--paths", str(root / "src"), "--specpath", str(root / "build"),
                "--distpath", str(root / "dist"), "--workpath", str(root / "build/desktop"),
                "--hidden-import", "keyring.backends.Windows", "--collect-all", "onnxruntime",

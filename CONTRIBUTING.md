@@ -35,7 +35,8 @@ and attach the tested installer, portable ZIP and SHA-256 checksums to the run
 for 14 days. These builds stay outside the desktop update channel.
 From `main`, run **Windows release** to test upgrading from the latest published
 installer. For a new stable version, set `X.Y.Z` in `pyproject.toml`,
-`src/koeha/__init__.py`, `scripts/Install-KOEHA.ps1` and `scripts/setup_stub.cs`
+`src/koeha/__init__.py`, `scripts/Install-KOEHA.ps1`, `scripts/setup_stub.cs`
+and `scripts/setup.manifest`
 (use `X.Y.Z.0` for assembly versions). Run `uv lock`, add
 `docs/RELEASE_NOTES_vX.Y.Z.md` and select **publish** when running the workflow.
 The updater expects the latest public stable release tagged `vX.Y.Z` with a

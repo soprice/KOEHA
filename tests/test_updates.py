@@ -22,8 +22,13 @@ def test_updater_and_installers_agree_with_project_version():
     version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     assert __version__ == version
     setup = (root / "scripts/setup_stub.cs").read_text(encoding="utf-8")
+    manifest = (root / "scripts/setup.manifest").read_text(encoding="utf-8")
     portable = (root / "scripts/Install-KOEHA.ps1").read_text(encoding="utf-8")
-    assert f'AssemblyFileVersion("{version.partition("rc")[0]}.0")' in setup
+    file_version = version.partition("rc")[0] + ".0"
+    assert f'AssemblyVersion("{file_version}")' in setup
+    assert f'AssemblyFileVersion("{file_version}")' in setup
+    assert f'<assemblyIdentity version="{file_version}"' in manifest
+    assert f"Install KOEHA v{version} " in setup
     assert f'SetValue("DisplayVersion", "{version}")' in setup
     assert f"'DisplayVersion' -Value '{version}'" in portable
 
