@@ -19,6 +19,8 @@ def main():
         assert "KOEHA/licenses/LGPL-3.0-only.txt" in names
         assert "KOEHA/licenses/Python-LICENSE.txt" in names
         assert "KOEHA/release-sources.json" in names
+        for module in ("recognition/worker.py", "audio/vocal_cuda.py", "audio/vocal_dsp.py"):
+            assert f"KOEHA/_internal/koeha/{module}" in names, f"Missing worker dependency: {module}"
         assert not any("virtualkeyboard" in name.lower() for name in names)
 
     with tempfile.TemporaryDirectory(prefix="koeha-setup-") as workspace:

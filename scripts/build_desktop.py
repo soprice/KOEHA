@@ -132,7 +132,10 @@ def main():
     for source, destination in [
         (root / "src/koeha/ui/assets", "koeha/ui/assets"),
         (root / "src/koeha/models/runtime_locks", "koeha/models/runtime_locks"),
+        # The external Python worker cannot import modules from PyInstaller's archive.
         (root / "src/koeha/recognition/worker.py", "koeha/recognition"),
+        (root / "src/koeha/audio/vocal_cuda.py", "koeha/audio"),
+        (root / "src/koeha/audio/vocal_dsp.py", "koeha/audio"),
         (root / "src/koeha/models/runtime_audit.py", "koeha/models"),
     ]:
         command.extend(["--add-data", f"{source}{os.pathsep}{destination}"])
