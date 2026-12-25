@@ -17,8 +17,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("KOEHA Live Speech & Translation Studio Installer and Uninstaller")]
 [assembly: AssemblyCompany("KOEHA")]
 [assembly: AssemblyProduct("KOEHA")]
-[assembly: AssemblyVersion("0.2.6.0")]
-[assembly: AssemblyFileVersion("0.2.6.0")]
+[assembly: AssemblyVersion("0.2.7.0")]
+[assembly: AssemblyFileVersion("0.2.7.0")]
 
 namespace KoehaSetup
 {
@@ -164,6 +164,33 @@ namespace KoehaSetup
                 throw new InvalidDataException("Setup payload offset is invalid.");
             }
             return new SubStream(fs, zipOffset, zipLength);
+        }
+
+        public static bool IsRegisteredTarget(string targetDir)
+        {
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallRegistrySubKey))
+            {
+                string location = key == null ? null : key.GetValue("InstallLocation") as string;
+                return !string.IsNullOrEmpty(location) &&
+                    string.Equals(Path.GetFullPath(location), Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        public static void WaitForUpdateTarget(string targetDir)
+        {
+            if (string.IsNullOrEmpty(targetDir) || !File.Exists(Path.Combine(targetDir, "KOEHA.exe")) ||
+                !Directory.Exists(Path.Combine(targetDir, "_internal")))
+            {
+                throw new InvalidOperationException("Select an existing KOEHA installation to update.");
+            }
+            // The desktop launches the verified installer immediately before closing.
+            Stopwatch elapsed = Stopwatch.StartNew();
+            while (IsTargetRunning(targetDir))
+            {
+                if (elapsed.Elapsed.TotalSeconds >= 30)
+                    throw new InvalidOperationException("Close all running copies of KOEHA and retry the update.");
+                Thread.Sleep(200);
+            }
         }
 
         public static bool IsTargetRunning(string targetDir)
@@ -373,7 +400,7 @@ namespace KoehaSetup
                 {
                     if (key == null) return;
                     key.SetValue("DisplayName", "KOEHA");
-                    key.SetValue("DisplayVersion", "0.2.6");
+                    key.SetValue("DisplayVersion", "0.2.7rc1");
                     key.SetValue("Publisher", "KOEHA");
                     key.SetValue("DisplayIcon", installedExe);
                     key.SetValue("InstallLocation", targetDir);
@@ -863,10 +890,12 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
         private readonly Button _cancelButton;
         private bool _installed;
         private bool _installing;
+        private readonly bool _update;
 
-        public SetupForm(string exePath, string initialTargetDir)
+        public SetupForm(string exePath, string initialTargetDir, bool update = false)
         {
             _exePath = exePath;
+            _update = update;
             Text = "KOEHA Setup";
             ClientSize = new Size(520, 316);
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -893,7 +922,7 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
             Controls.Add(titleLabel);
 
             Label subtitleLabel = new Label();
-            subtitleLabel.Text = "Install KOEHA v0.2.6 for your Windows account. Models and settings stay in LocalAppData\\KOEHA.";
+            subtitleLabel.Text = "Install KOEHA v0.2.7rc1 for your Windows account. Models and settings stay in LocalAppData\\KOEHA.";
             subtitleLabel.UseMnemonic = false;
             subtitleLabel.ForeColor = Color.FromArgb(168, 178, 196);
             subtitleLabel.AutoSize = false;
@@ -986,6 +1015,18 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
             AcceptButton = _installButton;
             CancelButton = _cancelButton;
             ActiveControl = _installButton;
+            FormClosing += delegate(object sender, FormClosingEventArgs e) { e.Cancel = _installing; };
+            if (_update)
+            {
+                Text = "KOEHA Update";
+                subtitleLabel.Text = "Updating KOEHA. Your settings, history and models will be kept.";
+                _pathBox.ReadOnly = true;
+                _browseButton.Enabled = false;
+                _desktopCheck.Checked = _startMenuCheck.Checked = false;
+                _desktopCheck.Visible = _startMenuCheck.Visible = false;
+                _installButton.Text = "Update";
+                Shown += OnInstallClick;
+            }
         }
 
         private void OnBrowseClick(object sender, EventArgs e)
@@ -1041,7 +1082,9 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
             {
                 try
                 {
-                    InstallerCore.Install(_exePath, targetDir, makeDesktop, makeStart, true, delegate(int current, int total, string relPath)
+                    if (_update) InstallerCore.WaitForUpdateTarget(targetDir);
+                    bool register = !_update || InstallerCore.IsRegisteredTarget(targetDir);
+                    InstallerCore.Install(_exePath, targetDir, makeDesktop, makeStart, register, delegate(int current, int total, string relPath)
                     {
                         int permille = total > 0 ? (int)((current * 1000L) / total) : 0;
                         BeginInvoke((MethodInvoker)delegate
@@ -1060,6 +1103,7 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
                         _installButton.Enabled = true;
                         _cancelButton.Text = "Close";
                         _cancelButton.Enabled = true;
+                        if (_update && _launchCheck.Checked) OnInstallClick(this, EventArgs.Empty);
                     });
                 }
                 catch (Exception ex)
@@ -1070,10 +1114,10 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
                         _statusLabel.Text = "Installation failed.";
                         _installButton.Enabled = true;
                         _cancelButton.Enabled = true;
-                        _browseButton.Enabled = true;
-                        _pathBox.ReadOnly = false;
-                        _desktopCheck.Enabled = true;
-                        _startMenuCheck.Enabled = true;
+                        _browseButton.Enabled = !_update;
+                        _pathBox.ReadOnly = _update;
+                        _desktopCheck.Enabled = !_update;
+                        _startMenuCheck.Enabled = !_update;
                         MessageBox.Show(this, ex.Message, "KOEHA Setup Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     });
                 }
@@ -1457,6 +1501,7 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
             string targetDir = null;
             string dataDir = InstallerCore.DefaultDataDir();
             bool silent = false;
+            bool update = false;
             bool createShortcuts = true;
             bool removeModels = false;
             bool removeRuntimes = false;
@@ -1477,6 +1522,10 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
                          string.Equals(arg, "--silent", StringComparison.OrdinalIgnoreCase))
                 {
                     silent = true;
+                }
+                else if (string.Equals(arg, "--update", StringComparison.OrdinalIgnoreCase))
+                {
+                    update = true;
                 }
                 else if (string.Equals(arg, "--no-shortcuts", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1525,6 +1574,7 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
                 }
             }
 
+            if (update && (uninstallMode || string.IsNullOrEmpty(targetDir))) return 1;
             if (string.IsNullOrEmpty(targetDir))
             {
                 targetDir = uninstallMode ? InstallerCore.ResolveInstalledTargetDir(exePath) : InstallerCore.DefaultTargetDir();
@@ -1577,7 +1627,10 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
             {
                 try
                 {
-                    InstallerCore.Install(exePath, targetDir, createShortcuts, createShortcuts, createShortcuts, null);
+                    if (update) InstallerCore.WaitForUpdateTarget(targetDir);
+                    bool shortcuts = createShortcuts && !update;
+                    bool register = createShortcuts && (!update || InstallerCore.IsRegisteredTarget(targetDir));
+                    InstallerCore.Install(exePath, targetDir, shortcuts, shortcuts, register, null);
                     return 0;
                 }
                 catch (Exception ex)
@@ -1589,7 +1642,7 @@ try { [IO.Directory]::Delete([IO.Path]::GetDirectoryName($exe), $false) } catch 
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new SetupForm(exePath, targetDir));
+            Application.Run(new SetupForm(exePath, targetDir, update));
             return 0;
         }
     }

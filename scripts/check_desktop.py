@@ -31,6 +31,9 @@ def main():
         data.mkdir()
         env = dict(os.environ, KOEHA_DATA_DIR=str(data))
         options = ["--silent", "--no-shortcuts", f"--target={target}"]
+        update = [setup, "--update", *options]
+        assert subprocess.run(update, env=env, timeout=120).returncode != 0
+        assert not (target / "KOEHA.exe").exists()
 
         collision = target / "README.txt"
         collision.write_text("Existing readme", encoding="utf-8")
@@ -55,7 +58,7 @@ def main():
         for dll in retired_dlls:
             dll.parent.mkdir(parents=True, exist_ok=True)
             dll.write_bytes(b"old bundled library")
-        subprocess.run([setup, *options], env=env, check=True, timeout=120)
+        subprocess.run(update, env=env, check=True, timeout=120)
         uninstaller = target / "Uninstall-KOEHA.exe"
         assert (target / "KOEHA.exe").is_file()
         assert (target / "THIRD_PARTY_NOTICES.md").is_file()

@@ -11,7 +11,7 @@ an `__init__.py` without imports, so importing one feature never loads another. 
 
 | Package | Modules | Responsibility |
 | --- | --- | --- |
-| `core` | `paths`, `settings`, `events`, `i18n`, `runtime_tools` | Data directory, settings model, caption/audio events, interface language, external process launch |
+| `core` | `paths`, `settings`, `events`, `i18n`, `runtime_tools`, `updates` | Data directory, settings model, caption/audio events, interface language, external process launch, release verification |
 | `app` | `controller` | Session ownership, background jobs and UI events |
 | `audio` | `capture`, `applications`, `process_loopback`, `vad`, `segmentation`, `pipeline` | System or per-process WASAPI loopback, microphone, media decoding, speech detection, audio windows, recognition scheduling |
 | `recognition` | `recognizer`, `worker` | Local HTTP inference and isolated Python inference |
@@ -20,7 +20,7 @@ an `__init__.py` without imports, so importing one feature never loads another. 
 | `overlay` | `playback`, `captions`, `studio`, `color_control`, `page` | Subtitle playback, caption rendering, floating window, Overlay Studio page |
 | `history` | `store`, `page` | SQLite sessions, subtitle export, Sessions page |
 | `live` | `page` | Live page: setup controls, session state and transcript view |
-| `preferences` | `sections`, `hardware`, `page` | Settings page, category navigation, hardware inventory |
+| `preferences` | `sections`, `hardware`, `updates`, `page` | Settings page, category navigation, hardware inventory, update controls |
 | `ui` | `main_window`, `components`, `widgets`, `theme`, `icons`, `motion`, `sidebar`, `assets/` | Window shell and the shared Qt kit |
 
 ### Working in parallel
@@ -78,6 +78,28 @@ closing the session can invalidate a draft. Draft events carry the source text t
 translated so the UI can distinguish a draft for an earlier preview. Caption IDs
 preserve audio order in the UI, history and exports. History stores finalized
 source text and updates it with the translation or error before notifying the UI.
+
+## Windows desktop updates
+
+The packaged UI schedules a background check 2.5 seconds after opening and
+every six hours while `check_updates` is enabled. The worker queries the
+anonymous GitHub API for the latest stable `soprice/KOEHA` release. Only a
+newer numeric `vX.Y.Z` tag qualifies. A stable release also supersedes an
+RC of that version. Manual checks work from source without installation.
+
+After confirmation, the download worker follows HTTPS redirects only to
+allowed GitHub hosts. It streams at most 512 MiB into a temporary file under
+the data directory's `updates` folder. A verified file replaces the cached
+`KOEHA-Setup.exe`. The app trusts GitHub and the repository's release
+publishers. The asset digest checks integrity and provides no independent
+publisher signature.
+
+The main window checks for active sessions and setup jobs before confirmation
+and again before launch. It verifies the file on disk, starts the installer
+with `--update` targeting the running executable's directory, then closes.
+Setup waits up to 30 seconds for KOEHA to exit and uses the existing in-place
+upgrade path. It keeps shortcuts, refreshes an existing installation's
+registration and relaunches KOEHA on success. Portable copies stay unregistered.
 
 ## Data and execution
 

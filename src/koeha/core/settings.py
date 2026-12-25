@@ -68,6 +68,7 @@ class Settings:
     draft_translation: bool = True
     save_history: bool = True
     ui_language: str = "en"
+    check_updates: bool = True
     subtitle_style: str = "frosted"
     typeface: str = "Segoe UI"
     text_size: int = 26
