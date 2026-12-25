@@ -69,6 +69,21 @@ To build the bundle from source, run `./scripts/build_desktop.ps1`. It produces
 `dist/KOEHA/KOEHA.exe`, `dist/KOEHA-Windows-x64.zip`, and `dist/KOEHA-Setup.exe`. Model weights and inference
 engines are not bundled; downloads start only after an explicit action in the app.
 
+### Update the Windows app
+
+Install a build with the updater once if you use v0.2.6 or earlier. Starting
+with 0.2.7rc1, the Windows app checks the latest stable
+[KOEHA release](https://github.com/soprice/KOEHA/releases/latest) on startup
+and every six hours. Open **Settings → General → App updates** to check now,
+read release notes or turn off automatic checks. The check sends no recordings,
+captions, model names or credentials.
+
+When **Update to …** appears in the top bar, save any edits, stop Live and
+wait for model setup to finish. Click the button and confirm. KOEHA downloads
+the installer, checks its size and SHA-256 against GitHub, then updates the
+existing folder and reopens the app. You can cancel the download. Models,
+settings and history stay in place. Source runs support manual checks only.
+
 ### Run from source
 
 Use **Windows 11 x64**, **Python 3.12 or 3.13**, and **uv**.
@@ -95,6 +110,12 @@ installed yet, KOEHA prompts and offers a one-click **Go to Models** button to j
 straight to its download card. Wait for **Ready** before starting. Recognition models are
 listed alphabetically in **Models** and filtered to ready installed models in the Live
 selector.
+
+**Cohere Transcribe 2 and Nano** require a Python environment with CrispASR for
+GGUF inference. The standard Transformers installation omits CrispASR. Set
+`KOEHA_COHERE_PYTHON` to the Python executable in that environment before opening
+KOEHA. Source checkouts also recognize a local `.venv-cohere` environment.
+The CUDA run in [Validation](docs/VALIDATION.md) used CrispASR `0.8.57+cuda`.
 
 ### Start a session
 

@@ -391,6 +391,8 @@ def test_handle_values_above_32_bits_reach_win32_unchanged():
 
 @windows_only
 def test_open_process_returns_a_usable_handle_for_this_process():
+    import _winapi
+
     kernel32 = models._kernel32()
     handle = kernel32.OpenProcess(0x1000, False, os.getpid())
     try:
@@ -398,8 +400,8 @@ def test_open_process_returns_a_usable_handle_for_this_process():
     finally:
         assert kernel32.CloseHandle(handle)
     image = models.process_image(os.getpid())
-    assert image and any(os.path.samefile(image, exe) for exe in {sys.executable, sys._base_executable}
-                         if os.path.exists(exe))
+    # Microsoft Store Python can report an execution alias in both sys.executable paths.
+    assert image and os.path.samefile(image, _winapi.GetModuleFileName(0))
     assert os.getpid() in models._process_ids()
 
 

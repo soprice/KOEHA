@@ -82,6 +82,33 @@ def test_hashing_stops_when_setup_is_cancelled(tmp_path):
         sha256(path, cancel=lambda: True)
 
 
+@pytest.mark.parametrize("model_id", ["cohere-transcribe-2", "cohere-transcribe-2-nano"])
+def test_cohere_gguf_requires_crispasr_before_download_or_readiness(tmp_path, monkeypatch, model_id):
+    monkeypatch.setattr(models, "cohere_worker_python", lambda: None)
+    monkeypatch.setattr(models, "download", lambda *_: pytest.fail("Unexpected download"))
+    model = models.by_id(model_id)
+    folder = tmp_path / "models" / model.id
+    folder.mkdir(parents=True)
+    (folder / "model.gguf").touch()
+    (folder / "ready.json").write_text(json.dumps({"revision": model.revision, "files": ["model.gguf"]}))
+    (tmp_path / "vad").mkdir()
+    (tmp_path / "vad/silero.onnx").touch()
+    python = worker_python(tmp_path, model.runtime)
+    python.parent.mkdir(parents=True)
+    python.touch()
+    models.write_receipt(model.runtime, python.parent.parent, hash_verified=True)
+
+    assert not is_ready(tmp_path, model)
+    with pytest.raises(RuntimeError, match="KOEHA_COHERE_PYTHON"):
+        models.prepare(tmp_path, model)
+    package = python.parent.parent / "Lib/site-packages/crispasr"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    assert not is_ready(tmp_path, model)
+    (package / "crispasr.dll").touch()
+    assert is_ready(tmp_path, model)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="process tree termination uses taskkill")
 def test_cancelled_setup_command_stops_its_whole_process_tree(tmp_path):
     output = (tmp_path / "install.log").open("w+", encoding="utf-8")

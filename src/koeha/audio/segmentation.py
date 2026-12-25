@@ -19,8 +19,7 @@ MUSIC_QUIET_LOOKBACK = int(2.0 * RATE)
 QUIET_MIN_SAMPLES = int(0.08 * RATE)
 MUSIC_QUIET_MIN_SAMPLES = int(0.14 * RATE)
 MIN_VOICE_SAMPLES = int(0.2 * RATE)
-MIN_VOICE_SECONDS = 0.2
-MUSIC_MIN_VOICE_SECONDS = 0.45  # filter short intro/instrumental blips in music-vocal mode
+MUSIC_MIN_VOICE_SAMPLES = int(0.45 * RATE)  # filter short intro/instrumental blips in music-vocal mode
 MUSIC_BREATH_PROB_THRESHOLD = 0.20
 BREATH_MIN_LENGTH_SECONDS = 3.2
 MUSIC_BREATH_MIN_LENGTH_SECONDS = 3.2
@@ -44,6 +43,8 @@ class Segmenter:
     def __init__(self, settings: Settings, detector=None, *, quiet_boundaries=False):
         self.settings = settings
         self.music_vocal = settings.vad_profile == MUSIC_VOCAL_VAD
+        self.min_voice_samples = MUSIC_MIN_VOICE_SAMPLES if self.music_vocal else MIN_VOICE_SAMPLES
+        self.min_preview_samples = max(int(0.25 * RATE), self.min_voice_samples)
         self.quiet_boundaries = quiet_boundaries and settings.mode == "sentence"
         self.clock = 0.0
         # Keep an independent input sample count for PCM ownership audits.
@@ -54,7 +55,7 @@ class Segmenter:
         self.preroll = deque(maxlen=PREROLL_FRAMES)
         self.audible_run = 0  # trailing preroll frames at or above half the voice threshold
         self.carryover = b""
-        self.voice = 0.0
+        self.voice_samples = 0
         self.silence = 0.0
         self.breath_silence = 0.0
         self.last_preview = 0.0
@@ -101,7 +102,8 @@ class Segmenter:
                 self.preview_end_sample = round(self.start * RATE)
         else:
             self.audio.extend(pcm)
-        self.voice += duration if speaking else 0
+        if speaking:
+            self.voice_samples += len(samples)
         self.silence = 0 if speaking else self.silence + duration
         # In music-vocal mode, measure breath pauses from raw Silero probability rather than
         # waiting for the ~704 ms vocal hangover to expire.
@@ -143,7 +145,7 @@ class Segmenter:
             windows = self.flush()
             self.carryover = tail
             return windows
-        if (self.settings.mode == "sentence" and self.voice >= 0.25 and
+        if (self.settings.mode == "sentence" and self.voice_samples >= self.min_preview_samples and
                 self.clock - self.last_preview >= self.settings.preview_seconds):
             self.last_preview = self.clock
             if self.quiet_boundaries:
@@ -159,7 +161,6 @@ class Segmenter:
         lookback = MUSIC_QUIET_LOOKBACK if self.music_vocal else QUIET_LOOKBACK
         min_samples = MUSIC_QUIET_MIN_SAMPLES if self.music_vocal else QUIET_MIN_SAMPLES
         earliest = max(self.preview_end_sample, self.sample_clock - lookback)
-        voice_samples = round(self.voice * RATE)
         candidates = []
         for quiet, group in groupby(frames, lambda f: f.vocal_quiet or f.level <= quiet_level):
             if not quiet:
@@ -170,7 +171,7 @@ class Segmenter:
             cut = run[len(run) // 2].start
             suffix = [frame for frame in frames if frame.start >= cut]
             suffix_voice = sum(frame.samples for frame in suffix if frame.speaking)
-            if min(suffix_voice, voice_samples - suffix_voice) < MIN_VOICE_SAMPLES:
+            if min(suffix_voice, self.voice_samples - suffix_voice) < self.min_voice_samples:
                 continue
             candidates.append((sum(frame.level for frame in run) / len(run), -cut, suffix, suffix_voice))
         if not candidates:
@@ -183,7 +184,7 @@ class Segmenter:
         self.audio = self.audio[byte_offset:]
         self.sequence += 1
         self.start = end
-        self.voice = suffix_voice / RATE
+        self.voice_samples = suffix_voice
         self.silence = sum(frame.samples for frame in takewhile(
             lambda frame: not frame.speaking, reversed(suffix)
         )) / RATE
@@ -199,15 +200,15 @@ class Segmenter:
         return AudioWindow(self.sequence, self.start, self.clock, bytes(self.audio), final)
 
     def flush(self) -> list[AudioWindow]:
-        min_voice = MUSIC_MIN_VOICE_SECONDS if self.music_vocal else MIN_VOICE_SECONDS
-        windows = [self._window(True)] if self.audio and self.voice >= min_voice else []
+        windows = [self._window(True)] if self.audio and self.voice_samples >= self.min_voice_samples else []
         self.audio.clear()
         self.preroll.clear()
         self.audible_run = 0
         if self.quiet_boundaries:
             self.boundary_frames.clear()
         self.carryover = b""
-        self.voice = self.silence = self.breath_silence = 0.0
+        self.voice_samples = 0
+        self.silence = self.breath_silence = 0.0
         return windows
 
 

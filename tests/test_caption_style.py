@@ -6,12 +6,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy
 
 from koeha.core.settings import Settings
 from koeha.overlay.captions import CaptionCanvas, Overlay
 from koeha.overlay.color_control import ColorControl
 from koeha.overlay.playback import OverlayView
+
+
+def wait_for_timer(timer):
+    """Let a pending preview render or settings save run before checking its result."""
+    if timer.isActive():
+        assert QSignalSpy(timer.timeout).wait(2000), "Overlay timer did not fire"
 
 
 def count_green(image):
@@ -119,7 +125,7 @@ def test_style_autosave_preserves_other_settings_and_reopens(studio):
     editor.colors["source_text_color"].edit.editingFinished.emit()
     editor.checks["text_outline_enabled"].setChecked(True)
     editor.sliders["text_outline_width"][0].setValue(35)
-    QTest.qWait(500)
+    wait_for_timer(studio.overlay_save_timer)
     stored = Settings.load(studio.controller.root / "settings.json")
     assert stored.source_text_color == "#FFDD44"
     assert stored.text_outline_width == 3.5
@@ -134,11 +140,11 @@ def test_style_autosave_preserves_other_settings_and_reopens(studio):
 def test_reset_and_presets_update_preview_and_floating_captions(studio):
     editor = studio.overlay_editor
     editor.apply_preset("bare")
-    QTest.qWait(30)
+    wait_for_timer(editor.render_timer)
     assert studio.overlay.canvas.settings.panel_opacity == 0
     assert editor.preview.settings.text_outline_enabled
     editor.reset()
-    QTest.qWait(30)
+    wait_for_timer(editor.render_timer)
     assert editor.preview.settings.source_text_color == Settings().source_text_color
     assert studio.overlay.canvas.settings.panel_opacity == Settings().panel_opacity
 
@@ -233,7 +239,7 @@ def test_overlay_studio_categories_draft_sync_click_through_and_auto_open(studio
 
     # Switch live preview strip to raw -> sample preview drops draft translation
     editor.live_mode.setCurrentIndex(editor.live_mode.findData("raw"))
-    QTest.qWait(30)
+    wait_for_timer(editor.render_timer)
     assert editor.preview.view.live_original and not editor.preview.view.live_translation
 
     # Switch back to full and toggle Translate live previews -> syncs with SettingsPage

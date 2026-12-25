@@ -113,14 +113,15 @@ def test_probe_vram_telemetry_gpu_and_cpu_fallback(monkeypatch):
     assert cpu_info.label == "CPU mode"
 
 
-def test_vram_pill_and_popover_breakdown(studio, app, monkeypatch):
+def test_vram_pill_and_popover_breakdown(request, app, monkeypatch):
+    # Isolate display updates before construction so a startup probe cannot overwrite test data.
+    monkeypatch.setattr("koeha.ui.main_window.MainWindow.refresh_vram_telemetry", lambda self: None)
+    studio = request.getfixturevalue("studio")
     gpu_info = VramInfo(
         available=True,
         label="VRAM 5.9 / 16.0 GB ▾",
         gpus=(GpuMemory(name="NVIDIA GeForce RTX 5080", used_gb=5.9, total_gb=16.0, driver="570.12"),),
     )
-    monkeypatch.setattr("koeha.ui.main_window.probe_vram_telemetry", lambda: gpu_info)
-
     studio._apply_vram_info(gpu_info)
     assert studio.vram_button.text() == "VRAM 5.9 / 16.0 GB ▾"
 
@@ -134,7 +135,6 @@ def test_vram_pill_and_popover_breakdown(studio, app, monkeypatch):
     studio.vram_popover.hide()
 
     cpu_info = VramInfo(available=False, label="CPU mode")
-    monkeypatch.setattr("koeha.ui.main_window.probe_vram_telemetry", lambda: cpu_info)
     studio._apply_vram_info(cpu_info)
     studio.vram_button.click()
     app.processEvents()

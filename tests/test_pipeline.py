@@ -54,6 +54,23 @@ def finals_of(frames, settings=None):
     return [w for frame in frames for w in splitter.push(frame) if w.final] + splitter.flush()
 
 
+@pytest.mark.parametrize(("profile", "minimum"), [(SPEECH_VAD, 3200), (MUSIC_VOCAL_VAD, 7200)])
+def test_flush_accepts_exact_voice_threshold_but_not_one_sample_less(profile, minimum):
+    settings = Settings(vad_profile=profile)
+    pcm = np.full(minimum, 3000, dtype="<i2").tobytes()
+    assert not finals_of(frames([pcm[:-2]]), settings)
+    final, = finals_of(frames([pcm]), settings)
+    assert final.pcm == pcm
+
+
+def test_music_quiet_split_keeps_short_vocal_tail_at_the_cap():
+    splitter = Segmenter(Settings(vad_profile=MUSIC_VOCAL_VAD, preview_seconds=5), quiet_boundaries=True)
+    # Splitting at the dip would leave only 280 ms of voice, too little to finalize on its own.
+    audio = signal(7.58) + signal(0.16, 0) + signal(0.28)
+    finals = [w for frame in audio for w in splitter.push(frame) if w.final] + splitter.flush()
+    assert b"".join(w.pcm for w in finals) == b"".join(audio)
+
+
 def lead_in(window):
     """Seconds of audio ahead of the timed start: context for the recognizer, outside the caption."""
     return len(window.pcm) / 32000 - (window.end - window.start)

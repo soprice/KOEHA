@@ -223,31 +223,36 @@ class Translator:
         self.final_jobs = {}
         self.closed = False
 
+    def _invalidate_draft(self):
+        self.draft_revision += 1
+        self.last_draft = 0
+        self._last_draft_key = (None, "")
+
     def set_draft_enabled(self, enabled):
         enabled = bool(enabled)
         with self.lock:
             if self.draft_enabled != enabled:
                 self.draft_enabled = enabled
-                self.draft_revision += 1
-                self.last_draft = 0
-                self._last_draft_key = (None, "")
+                self._invalidate_draft()
 
     def submit(self, caption, *, system_prompt=None):
-        if self.settings.target == "off" or not caption.text:
+        if self.settings.target == "off":
             return
         prepared = prepare_source_for_translation(caption.text)
-        if not prepared:
-            return
         with self.lock:
             if self.closed:
                 return
-            if system_prompt is not None and system_prompt != self.system_prompt:
-                self.system_prompt = system_prompt
-                self.draft_revision += 1
-                self.last_draft = 0
-                self._last_draft_key = (None, "")
             if caption.final:
                 self.last_committed = max(self.last_committed, caption.id)
+            if not prepared:
+                # The same words can be recognized again after a blank preview.
+                if self._last_draft_key[0] == caption.id:
+                    self._invalidate_draft()
+                return
+            if system_prompt is not None and system_prompt != self.system_prompt:
+                self.system_prompt = system_prompt
+                self._invalidate_draft()
+            if caption.final:
                 # Capture source context as speech is recognized, even if translation falls behind.
                 # Retain up to HISTORY_CACHE_LIMIT entries so queued finals do not evict context for earlier jobs.
                 self.source_history[caption.id] = prepared

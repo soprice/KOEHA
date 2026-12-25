@@ -82,7 +82,7 @@ jobs:
           'persist-upgrade-settings' | Set-Content (Join-Path $data 'settings.json')
           'persist-upgrade-model' | Set-Content (Join-Path $data 'models\preserve.txt')
           'user-owned-file' | Set-Content (Join-Path $target 'personal.txt')
-          $newInstall = Start-Process -FilePath (Resolve-Path './dist/KOEHA-Setup.exe').Path -ArgumentList @('--silent', '--no-shortcuts', "--target=$target") -Wait -PassThru
+          $newInstall = Start-Process -FilePath (Resolve-Path './dist/KOEHA-Setup.exe').Path -ArgumentList @('--update', '--silent', '--no-shortcuts', "--target=$target") -Wait -PassThru
           if ($newInstall.ExitCode -ne 0) { throw 'New installer upgrade failed' }
           if (!(Test-Path (Join-Path $target 'KOEHA.exe'))) { throw 'Upgraded executable missing' }
           if (!(Test-Path (Join-Path $target 'THIRD_PARTY_NOTICES.md'))) { throw 'Bundled library notices missing' }
@@ -166,6 +166,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $release = gh release view $env:RELEASE_TAG --json isDraft,tagName,assets | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or !$release.isDraft) { throw 'Expected a draft release' }
+          # The desktop updater requires the official GitHub asset digest.
+          $installer = @($release.assets | Where-Object { $_.name -ceq 'KOEHA-Setup.exe' })
+          $hash = (Get-FileHash 'dist/KOEHA-Setup.exe' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($installer.Count -ne 1 -or $installer[0].digest -cne "sha256:$hash") {
+            throw 'GitHub installer digest is missing or differs from the tested build'
+          }
           $staging = Join-Path $env:RUNNER_TEMP 'koeha-staged'
           New-Item -ItemType Directory -Force $staging | Out-Null
           $required = @('KOEHA-Setup.exe', 'KOEHA-Windows-x64.zip', 'KOEHA-Third-Party-Source.zip',

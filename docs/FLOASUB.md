@@ -16,6 +16,10 @@ Smart Dual's **Live preview strip** has three modes: **Full** (original and draf
 
 Draft translations are provisional. Each carries the exact source text it translated so the live strip can indicate when the recognition preview has moved on. A final translation supersedes its draft. Final translation requests run in order on a separate worker, and each request can reference up to four earlier finalized source lines. Playback uses caption IDs to apply updates and keeps a bounded queue of final captions. If a translation fails or the wait limit expires, the original subtitle can still be displayed.
 
+An empty preview clears the draft. Recognition can resume the same line later.
+If the line ends empty, FloaSub ignores late drafts for that line and continues
+to accept translations for earlier lines still in the queue.
+
 ## Timing and interaction
 
 The Playback inspector provides **Wait for translation**, **Minimum reading time**, **Sync delay**, and **Auto-hide on silence**. These affect subtitle presentation, not recognition model decoding. Auto-hide set to **Never** disables silence-based hiding. The window also supports automatic opening when Live starts and an optional click-through lock.

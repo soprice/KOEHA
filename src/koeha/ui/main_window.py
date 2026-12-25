@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from koeha.core import updates
 from koeha.core.i18n import tr
 from koeha.history.page import SessionsPage
 from koeha.live.page import BUSY_PHASES, TIMED_PHASES, LivePage
@@ -324,6 +325,12 @@ class MainWindow(LivePage, ModelsPage, OverlayPage, SessionsPage, TranslationCon
 
         layout.addStretch()
 
+        self.update_button = QPushButton()
+        self.update_button.setObjectName("primary")
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.hide()
+        layout.addWidget(self.update_button)
+
         self.cmd_button = QPushButton("Ctrl+K")
         self.cmd_button.setObjectName("cmdBtn")
         self.cmd_button.setIcon(icon("search", "#A9B4C4", size=13))
@@ -333,6 +340,29 @@ class MainWindow(LivePage, ModelsPage, OverlayPage, SessionsPage, TranslationCon
         self.cmd_button.clicked.connect(self.open_command_palette)
         layout.addWidget(self.cmd_button)
         return bar
+
+    def update_busy(self):
+        session = self.controller.thread
+        return self.active or bool(self.controller.jobs) or (session is not None and session.is_alive())
+
+    def show_update_available(self, version):
+        self.update_button.setText(tr("Update to {version}").format(version=version))
+        self.update_button.setVisible(bool(version and updates.desktop_target()))
+
+    def install_update(self, release, installer):
+        if self._closing:
+            return
+        if self.update_busy():
+            self.show_error("Stop Live and wait for setup to finish first.")
+            return
+        if self.overlay_save_timer.isActive() and not self.save_overlay_style():
+            return
+        try:
+            updates.launch_update(release, installer)
+        except (OSError, updates.UpdateError):
+            self.show_error("Could not verify or start the installer. Please try again.")
+            return
+        self.close()
 
     def refresh_vram_telemetry(self):
         if self._closing or self._vram_probing:
@@ -481,6 +511,7 @@ class MainWindow(LivePage, ModelsPage, OverlayPage, SessionsPage, TranslationCon
             event.ignore()
             return
         self._closing = True
+        self.updates_panel.shutdown()
         if self.vram_popover is not None:
             self.vram_popover.close()
         if self.command_palette is not None:
@@ -519,6 +550,8 @@ def run_ui(screenshot=None):
     i18n.LANGUAGE = controller.settings.ui_language
     window = MainWindow(controller)
     window.show()
+    if not screenshot:
+        window.updates_panel.start_automatic_checks()
     if screenshot:
         def capture():
             screenshot.parent.mkdir(parents=True, exist_ok=True)

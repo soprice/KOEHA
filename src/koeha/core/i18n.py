@@ -1,6 +1,27 @@
 LANGUAGE = "en"
 
 THAI = {
+    "App updates": "อัปเดตแอป",
+    "Current version  {version}": "เวอร์ชันปัจจุบัน  {version}",
+    "Check GitHub for updates automatically": "ตรวจหาอัปเดตจาก GitHub อัตโนมัติ",
+    "Only stable releases are offered.": "แจ้งเตือนเฉพาะเวอร์ชันเสถียร",
+    "Check for updates": "ตรวจหาอัปเดต",
+    "Checking for updates…": "กำลังตรวจหาอัปเดต…",
+    "No newer stable release is available.": "ยังไม่มีเวอร์ชันเสถียรที่ใหม่กว่า",
+    "Could not check for updates. Try again later.": "ตรวจหาอัปเดตไม่ได้ กรุณาลองใหม่ภายหลัง",
+    "Version {version} is available ({size:.1f} MB).": "มีเวอร์ชัน {version} พร้อมให้อัปเดต ({size:.1f} MB)",
+    "Release notes": "รายละเอียดรุ่น",
+    "Update and restart": "อัปเดตและเปิดใหม่",
+    "Update to {version}": "อัปเดตเป็น {version}",
+    "Stop Live and wait for setup to finish first.": "กรุณาหยุด Live และรอให้การติดตั้งเสร็จสิ้นก่อน",
+    "Download and install KOEHA {version}? The app will restart. Save any edits first. "
+    "Your settings, models and history will be kept.":
+        "ดาวน์โหลดและติดตั้ง KOEHA {version} หรือไม่? แอปจะปิดแล้วเปิดใหม่ กรุณาบันทึกสิ่งที่แก้ไขก่อน "
+        "การตั้งค่า โมเดล และประวัติของคุณจะยังอยู่ครบ",
+    "Downloading and verifying the update…": "กำลังดาวน์โหลดและตรวจสอบไฟล์อัปเดต…",
+    "Update cancelled.": "ยกเลิกการอัปเดตแล้ว",
+    "Could not download or verify the update. Please try again.": "ดาวน์โหลดหรือตรวจสอบไฟล์อัปเดตไม่ได้ กรุณาลองใหม่",
+    "Could not verify or start the installer. Please try again.": "ตรวจสอบหรือเปิดตัวติดตั้งไม่ได้ กรุณาลองใหม่",
     "PREVIEW CANVAS": "พื้นที่ตัวอย่าง", "Style inspector": "รูปแบบคำบรรยาย",
     "Subtitle style preview": "ตัวอย่างรูปแบบคำบรรยาย",
     "Your translated captions appear here": "ข้อความคำแปลของคุณจะแสดงที่นี่",

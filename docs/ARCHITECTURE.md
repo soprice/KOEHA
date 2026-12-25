@@ -11,7 +11,7 @@ an `__init__.py` without imports, so importing one feature never loads another. 
 
 | Package | Modules | Responsibility |
 | --- | --- | --- |
-| `core` | `paths`, `settings`, `events`, `i18n`, `runtime_tools` | Data directory, settings model, caption/audio events, interface language, external process launch |
+| `core` | `paths`, `settings`, `events`, `i18n`, `runtime_tools`, `updates` | Data directory, settings model, caption/audio events, interface language, external process launch, release verification |
 | `app` | `controller` | Session ownership, background jobs and UI events |
 | `audio` | `capture`, `applications`, `process_loopback`, `vad`, `segmentation`, `pipeline` | System or per-process WASAPI loopback, microphone, media decoding, speech detection, audio windows, recognition scheduling |
 | `recognition` | `recognizer`, `worker` | Local HTTP inference and isolated Python inference |
@@ -20,7 +20,7 @@ an `__init__.py` without imports, so importing one feature never loads another. 
 | `overlay` | `playback`, `captions`, `studio`, `color_control`, `page` | Subtitle playback, caption rendering, floating window, Overlay Studio page |
 | `history` | `store`, `page` | SQLite sessions, subtitle export, Sessions page |
 | `live` | `page` | Live page: setup controls, session state and transcript view |
-| `preferences` | `sections`, `hardware`, `page` | Settings page, category navigation, hardware inventory |
+| `preferences` | `sections`, `hardware`, `updates`, `page` | Settings page, category navigation, hardware inventory, update controls |
 | `ui` | `main_window`, `components`, `widgets`, `theme`, `icons`, `motion`, `sidebar`, `assets/` | Window shell and the shared Qt kit |
 
 ### Working in parallel
@@ -58,6 +58,17 @@ build 20348 or later. Settings remember the executable path, and a new session
 uses the PID selected in Live. The capture layer verifies the process image and
 resamples application audio to the same 16 kHz mono PCM used by the pipeline.
 
+Switching live inputs stops new callbacks, drains queued audio, then flushes the
+resampler and partial PCM frame before the pipeline finalizes the current window
+and resets the voice detector. The sample clock and caption IDs continue across
+inputs. A failed switch leaves the session available for another selection, even
+if the recognizer was still loading or the selected process exited after capture
+opened. A failure on the original input still ends startup.
+
+The segmenter measures voiced samples at 16 kHz. Speech needs 3,200 samples
+(200 ms) to finalize and Music/Vocal needs 7,200 (450 ms). A preview must meet
+the active profile's minimum so a short sound cannot leave a draft on screen.
+
 Accepted final requests translate one at a time in submission order. The queue
 holds up to 64 unfinished final requests. On Stop, requests have up to 30 seconds
 to drain. Unfinished results receive a cancellation in order, and late replies
@@ -67,6 +78,28 @@ closing the session can invalidate a draft. Draft events carry the source text t
 translated so the UI can distinguish a draft for an earlier preview. Caption IDs
 preserve audio order in the UI, history and exports. History stores finalized
 source text and updates it with the translation or error before notifying the UI.
+
+## Windows desktop updates
+
+The packaged UI schedules a background check 2.5 seconds after opening and
+every six hours while `check_updates` is enabled. The worker queries the
+anonymous GitHub API for the latest stable `soprice/KOEHA` release. Only a
+newer numeric `vX.Y.Z` tag qualifies. A stable release also supersedes an
+RC of that version. Manual checks work from source without installation.
+
+After confirmation, the download worker follows HTTPS redirects only to
+allowed GitHub hosts. It streams at most 512 MiB into a temporary file under
+the data directory's `updates` folder. A verified file replaces the cached
+`KOEHA-Setup.exe`. The app trusts GitHub and the repository's release
+publishers. The asset digest checks integrity and provides no independent
+publisher signature.
+
+The main window checks for active sessions and setup jobs before confirmation
+and again before launch. It verifies the file on disk, starts the installer
+with `--update` targeting the running executable's directory, then closes.
+Setup waits up to 30 seconds for KOEHA to exit and uses the existing in-place
+upgrade path. It keeps shortcuts, refreshes an existing installation's
+registration and relaunches KOEHA on success. Portable copies stay unregistered.
 
 ## Data and execution
 
@@ -97,11 +130,13 @@ earlier source lines when submitted. The final user message is the subtitle to
 translate. Whisper uses scene context as a recognition hint at session start.
 Qwen3 ASR receives audio and the selected recognition language.
 
-Model setup installs a matched CUDA Torch/torchaudio pair and the bundled inference
-dependency lock, then checks imports. NeMo uses Transformers 4.57.6 in its own
-environment; the other Python models use Transformers 5.19.0. Qwen uses a pinned
-Vulkan runtime and requires a working Vulkan driver. Models are prepared explicitly
-from the Models page; setup downloads can be several gigabytes.
+The managed Transformers runtime installs a matched CUDA Torch/torchaudio pair
+and the bundled dependency lock, then checks imports. Cohere GGUF needs CrispASR
+in a separate interpreter selected by `KOEHA_COHERE_PYTHON` or the development
+`.venv-cohere` environment, unless it is already installed in the managed runtime.
+Qwen3 ASR uses a pinned Vulkan runtime and requires a working Vulkan driver.
+Models are prepared explicitly from the Models page. Setup downloads can be
+several gigabytes.
 
 The model registry is sorted by display name for both the manager and Live selector.
 Opening the application, changing the selected model and starting recognition never
@@ -119,8 +154,15 @@ locked distributions. Native repairs compare against the checksum-verified runti
 archive and replace only missing or changed files. Health reports block known-broken
 engines, and maintenance cannot overlap a live session or model setup.
 
+Music/Vocal verifies the cached Kim Vocal 2 file against its pinned SHA-256
+when the session starts. The local separator reuses the file verified for that
+session if the recognition worker cannot run separation. Legacy verification
+receipts are ignored. A valid cache requires no network request.
+
 The PyInstaller desktop bundle includes the UI dependencies, assets, external worker
-scripts, lock files and the standalone uv installer. Inference runtimes and models
+scripts, lock files and the standalone uv installer. The external worker imports
+`vocal_cuda.py` and `vocal_dsp.py` from files beside the bundled recognition package
+because it runs outside PyInstaller. Inference runtimes and models
 stay in the existing application data directory. External Python workers launch with
 the bundle's DLL search modifications removed to avoid mixing framework libraries.
 

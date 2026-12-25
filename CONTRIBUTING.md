@@ -30,10 +30,20 @@ uv run python scripts/check_desktop.py
 
 The desktop build needs the Windows .NET Framework C# compiler used by `scripts/build_desktop.py`. The installer lifecycle test creates disposable test directories. Review its behavior before running it.
 
-Pull requests run **Windows CI** and attach the tested installer and portable ZIP.
+Pull requests and pushes to `fix/live-audio-floasub-vocal` run **Windows CI**
+and attach the tested installer, portable ZIP and SHA-256 checksums to the run
+for 14 days. These builds stay outside the desktop update channel.
 From `main`, run **Windows release** to test upgrading from the latest published
-installer. To publish a new version, bump the app and installer versions, add
-`docs/RELEASE_NOTES_vX.Y.Z.md`, and select **publish** when running the workflow.
+installer. For a new stable version, set `X.Y.Z` in `pyproject.toml`,
+`src/koeha/__init__.py`, `scripts/Install-KOEHA.ps1`, `scripts/setup_stub.cs`
+and `scripts/setup.manifest`
+(use `X.Y.Z.0` for assembly versions). Run `uv lock`, add
+`docs/RELEASE_NOTES_vX.Y.Z.md` and select **publish** when running the workflow.
+The updater expects the latest public stable release tagged `vX.Y.Z` with a
+matching build named `KOEHA-Setup.exe` and a GitHub SHA-256 asset digest.
+Always rebuild after changing the version. Reusing a preview installer for
+a stable tag would leave the app offering the same update after restart.
+
 If you update Qt, Qt for Python, or PyAV, update `scripts/release-sources.json` and
 verify that the release includes the matching third-party source archive.
 

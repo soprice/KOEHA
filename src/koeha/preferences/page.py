@@ -16,6 +16,7 @@ from koeha.core.settings import SPEECH_VAD
 from koeha.models.engines_panel import EnginesPanel
 from koeha.preferences.hardware import HardwarePanel
 from koeha.preferences.sections import SettingsSections
+from koeha.preferences.updates import UpdatePanel
 from koeha.translation.connections_panel import TranslationConnections
 from koeha.translation.prompt_profiles_panel import PromptProfiles
 from koeha.ui.components import button, card, choices, label
@@ -69,6 +70,12 @@ class SettingsPage:
         form.addRow(tr("Interface language"), self.ui_language)
         content.addLayout(form)
         content.addWidget(label("Restart KOEHA to apply the interface language.", "muted"))
+        self.updates_panel = UpdatePanel(self.controller.root, settings.check_updates, self.update_busy)
+        self.updates_panel.automatic.toggled.connect(lambda enabled: self.remember(check_updates=enabled))
+        self.updates_panel.available.connect(self.show_update_available)
+        self.updates_panel.install_requested.connect(self.install_update)
+        self.update_button.clicked.connect(self.updates_panel.request_update)
+        content.addWidget(self.updates_panel)
         content.addStretch()
         self.settings_sections.add_section("General", panel)
 

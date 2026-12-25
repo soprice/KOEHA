@@ -60,14 +60,12 @@ def main():
         try:
             if decoder.device == "cpu":
                 print(CPU_NOTICE, file=sys.stderr, flush=True)
+            separator = None
             if settings.vad_profile == MUSIC_VOCAL_VAD:
-                separator = (
-                    WorkerVocalSeparator(decoder)
-                    if getattr(decoder, "has_worker_vocal", False)
-                    else load_music_separator(data_root(), status=print)
-                )
-            else:
-                separator = None
+                if getattr(decoder, "has_worker_vocal", False):
+                    separator = WorkerVocalSeparator(decoder)
+                elif model.runtime == "llama" or vocal_model is not None:
+                    separator = load_music_separator(data_root(), status=print, verified_path=vocal_model)
             pipeline = LivePipeline(settings, decoder, receive, realtime=False,
                                     detector=VoiceDetector(data_root() / "vad/silero.onnx",
                                                            settings.speech_confidence, profile=settings.vad_profile),

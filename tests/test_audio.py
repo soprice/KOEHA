@@ -116,7 +116,7 @@ def run_scripted_capture(monkeypatch, events, *, source="system", rate=16000, ch
     class Stream:
         def is_active(self):
             for kind, *rest in script:
-                if kind == "pcm":
+                if kind in {"pcm", "queued"}:
                     dt, pcm = rest
                     state["poll"] = state["clock"]
                     state["clock"] += dt
@@ -125,12 +125,17 @@ def run_scripted_capture(monkeypatch, events, *, source="system", rate=16000, ch
                         state["received"](pcm, len(pcm) // (channels * 2), None, 0)
                     finally:
                         state["in_callback"] = False
+                    if kind == "queued":
+                        continue
                     return state["active"]
                 if kind == "idle":
                     (dt,) = rest
                     state["clock"] += dt
                     state["poll"] = state["clock"]
                     return state["active"]
+                if kind == "switch":
+                    stop.set()
+                    return False
                 if kind == "inactive":
                     (dt,) = rest
                     state["clock"] += dt
@@ -164,6 +169,36 @@ def run_scripted_capture(monkeypatch, events, *, source="system", rate=16000, ch
                              paContinue=0, paComplete=1, paAbort=2)
     monkeypatch.setitem(sys.modules, "pyaudiowpatch", module)
     return list(capture(source, None, stop, clock=fake_clock))
+
+
+@pytest.mark.parametrize("source", ["system", "microphone"])
+def test_switch_keeps_callbacks_already_in_the_queue(monkeypatch, source):
+    chunks = [np.full(320, level, dtype="<i2").tobytes() for level in range(1, 13)]
+    events = [("pcm", 0.02, chunks[0]), *(("queued", 0.02, pcm) for pcm in chunks[1:]), ("switch",)]
+    assert run_scripted_capture(monkeypatch, events, source=source) == chunks
+
+
+@pytest.mark.parametrize("source", ["system", "microphone"])
+def test_switch_drains_resampled_audio_when_stream_stops(monkeypatch, source):
+    pcm = np.full(960 * 2, 1200, dtype="<i2").tobytes()
+    events = [("pcm", 0.02, pcm)] * 10 + [("switch",)]
+    chunks = run_scripted_capture(monkeypatch, events, source=source, rate=48000, channels=2)
+    assert len(b"".join(chunks)) == 3200 * 2
+
+
+def test_application_switch_drains_resampler_and_rejects_late_packets(monkeypatch):
+    stop = threading.Event()
+    pcm = np.full(882 * 2, 1200, dtype="<i2").tobytes()
+
+    def packets(*_):
+        yield from [pcm] * 10
+        stop.set()
+        yield pcm
+
+    monkeypatch.setattr(capture_module, "application_audio_supported", lambda: True)
+    monkeypatch.setattr(capture_module, "packets", packets)
+    chunks = capture_module.capture_application(object(), stop)
+    assert len(b"".join(chunks)) == 3200 * 2
 
 
 @pytest.mark.parametrize(("rate", "channels"), [(16000, 1), (48000, 2)])
